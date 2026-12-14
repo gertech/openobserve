@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use openobserve_oidc::{OidcProvider, PendingLogin, ProviderSettings, random_secret};
+use openobserve_oidc::{OidcProvider, PendingLogin, ProviderSettings};
 use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts};
 use serde_json::{Value, json};
 
@@ -126,9 +126,8 @@ async fn signed_login_claim_rejections_and_replay() {
         "future",
         "azp",
     ] {
-        let binding = random_secret();
         let begin = provider.begin().await.unwrap();
-        let stored = begin.pending.to_stored(&binding);
+        let stored = begin.pending.to_stored();
         let url = url::Url::parse(&begin.url).unwrap();
         let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["code_challenge_method"], "S256");
@@ -150,7 +149,7 @@ async fn signed_login_claim_rejections_and_replay() {
             *state.jwks.lock().unwrap() = json!({"keys": [rotated_jwk]});
         }
 
-        let pending = PendingLogin::from_stored(&stored, &binding).unwrap();
+        let pending = PendingLogin::from_stored(&stored).unwrap();
         let result = provider.complete("code", pending).await;
         assert_eq!(
             result.is_ok(),

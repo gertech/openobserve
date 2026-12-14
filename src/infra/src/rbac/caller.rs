@@ -13,16 +13,20 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use std::future::Future;
+use std::{collections::HashMap, future::Future, sync::Arc};
 
 use anyhow::{Result, bail};
 use config::meta::user::OrgIngestionPrincipal;
+use parking_lot::Mutex;
 
-use super::{Action, Resource, ResourceKind, Subject};
+use super::{Action, Engine, Resource, ResourceKind, Subject};
 
 tokio::task_local! {
-    static CALLER: Caller;
+    static CALLER: Scope;
 }
+
+/// Policies by organization and decision subject.
+type Policies = Mutex<HashMap<(String, String), (String, Arc<Engine>)>>;
 
 /// Who the current task searches as; only a verified boundary sets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +39,14 @@ pub enum Caller {
     Token(OrgIngestionPrincipal),
 }
 
+#[derive(Clone)]
+struct Scope {
+    caller: Caller,
+    /// What an API request already read, kept until it ends; scheduled and delegated work, which
+    /// re-checks right before acting, has none.
+    policies: Option<Arc<Policies>>,
+}
+
 /// Runs `fut` as `caller`; a nested scope may only repeat the current caller.
 pub async fn scope<F: Future>(caller: Caller, fut: F) -> Result<F::Output> {
     if !super::enabled() {
@@ -42,16 +54,20 @@ pub async fn scope<F: Future>(caller: Caller, fut: F) -> Result<F::Output> {
     }
     match current() {
         Some(existing) if existing != caller => bail!("RBAC caller cannot change within a request"),
-        _ => Ok(CALLER.scope(caller, fut).await),
+        Some(_) => Ok(fut.await),
+        None => {
+            let policies = (!matches!(caller, Caller::Subject(_))).then(Arc::default);
+            Ok(CALLER.scope(Scope { caller, policies }, fut).await)
+        }
     }
 }
 
 /// `fut` carrying the caller of the task that creates it, for work handed to `tokio::spawn`.
 pub fn inherit<F: Future>(fut: F) -> impl Future<Output = F::Output> {
-    let caller = current();
+    let scope = CALLER.try_with(Clone::clone).ok();
     async move {
-        match caller {
-            Some(caller) => CALLER.scope(caller, fut).await,
+        match scope {
+            Some(scope) => CALLER.scope(scope, fut).await,
             None => fut.await,
         }
     }
@@ -67,13 +83,13 @@ where
 }
 
 pub fn current() -> Option<Caller> {
-    CALLER.try_with(Clone::clone).ok()
+    CALLER.try_with(|scope| scope.caller.clone()).ok()
 }
 
 /// The current caller's subject when a trusted boundary already resolved it.
 pub fn subject() -> Option<String> {
     CALLER
-        .try_with(|caller| match caller {
+        .try_with(|scope| match &scope.caller {
             Caller::Subject(subject) => Some(subject.clone()),
             Caller::User(_) | Caller::Token(_) => None,
         })
@@ -84,7 +100,7 @@ pub fn subject() -> Option<String> {
 /// The org ingestion token the current request authenticated with.
 pub fn token() -> Option<OrgIngestionPrincipal> {
     CALLER
-        .try_with(|caller| match caller {
+        .try_with(|scope| match &scope.caller {
             Caller::Token(principal) => Some(principal.clone()),
             Caller::User(_) | Caller::Subject(_) => None,
         })
@@ -141,6 +157,29 @@ fn user_email() -> Result<String> {
     }
 }
 
+/// `read`, run at most once per API request for each organization and subject.
+pub(super) async fn reuse_policy(
+    subject: Subject<'_>,
+    organization: &str,
+    read: impl Future<Output = Result<(String, Arc<Engine>)>>,
+) -> Result<(String, Arc<Engine>)> {
+    let Some(policies) = CALLER
+        .try_with(|scope| scope.policies.clone())
+        .ok()
+        .flatten()
+    else {
+        return read.await;
+    };
+    let key = (organization.to_owned(), format!("{subject:?}"));
+    let known = policies.lock().get(&key).cloned();
+    if let Some(policy) = known {
+        return Ok(policy);
+    }
+    let policy = read.await?;
+    policies.lock().insert(key, policy.clone());
+    Ok(policy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +222,55 @@ mod tests {
         let (carried, resolved) = resolved.await.unwrap();
         assert_eq!(carried.as_deref(), Some("subject-id"));
         assert_eq!(resolved.unwrap(), "subject-id");
+        policies_are_read_once_per_api_request().await;
+    }
+
+    async fn policies_are_read_once_per_api_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let engine = Arc::new(
+            Engine::new(&openobserve_rbac::PolicyDocument {
+                schema_version: 1,
+                version: 1,
+                organization: "org".into(),
+                grants: vec![openobserve_rbac::Grant {
+                    subject: "id".into(),
+                    role: openobserve_rbac::Role::Admin,
+                    resources: vec![Resource::organization()],
+                }],
+                destination_approvals: vec![],
+            })
+            .unwrap(),
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let decide = |subject: Subject<'static>, organization: &'static str| {
+            let (reads, engine) = (reads.clone(), engine.clone());
+            reuse_policy(subject, organization, async move {
+                reads.fetch_add(1, Ordering::Relaxed);
+                Ok(("id".to_owned(), engine))
+            })
+        };
+        let user = Subject::Email("a@example.test");
+        let request = scope(Caller::User("a@example.test".into()), async {
+            decide(user, "org").await.unwrap();
+            decide(user, "org").await.unwrap();
+            tokio::spawn(inherit(decide(user, "org")))
+                .await
+                .unwrap()
+                .unwrap();
+            decide(user, "other").await.unwrap();
+            decide(Subject::Id("id"), "org").await.unwrap();
+        });
+        request.await.unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        let scheduled = scope(Caller::Subject("id".into()), async {
+            decide(Subject::Id("id"), "org").await.unwrap();
+            decide(Subject::Id("id"), "org").await.unwrap();
+        });
+        scheduled.await.unwrap();
+        decide(user, "org").await.unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 6);
     }
 
     #[test]

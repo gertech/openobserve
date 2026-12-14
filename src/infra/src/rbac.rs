@@ -221,9 +221,12 @@ pub async fn authorize_all(
 }
 
 /// The subject ID `subject` resolves to and the organization's compiled policy, after the
-/// membership check; one primary read, so revocation applies to the next decision.
+/// membership check; one primary read per API request, so revocation applies to the next one.
 pub async fn policy_for(subject: Subject<'_>, organization: &str) -> Result<(String, Arc<Engine>)> {
-    policy_for_on(db::get_orm_client_rw().await, subject, organization).await
+    caller::reuse_policy(subject, organization, async {
+        policy_for_on(db::get_orm_client_rw().await, subject, organization).await
+    })
+    .await
 }
 
 /// Fails unless `engine` lets `subject` take every action on every resource.
@@ -317,6 +320,13 @@ pub async fn revoke_departed(organization: &str, subject: Option<&str>) {
     };
     if let Err(e) = revoke_subject_on(db::get_orm_client_rw().await, organization, subject).await {
         log::error!("[RBAC] removing the grants of {subject} in {organization}: {e}");
+    }
+    match crate::pipeline::execution::owned_by(organization, subject).await {
+        Ok(names) if !names.is_empty() => log::warn!(
+            "[RBAC] {subject} left {organization}; writes into the sources of pipelines {names:?} are refused until someone saves them again"
+        ),
+        Ok(_) => {}
+        Err(e) => log::error!("[RBAC] listing the pipelines of {subject} in {organization}: {e}"),
     }
 }
 
@@ -454,7 +464,7 @@ async fn revoke_subject_on<C: ConnectionTrait>(
         let mut document = current.clone();
         document.grants.retain(|grant| grant.subject != subject);
         // Without an administrator no one could manage or even decode the policy again.
-        if !has_org_admin(&document) {
+        if !has_member_admin(client, &document).await {
             log::warn!(
                 "[RBAC] kept the last organization administrator {subject} in {organization}"
             );
@@ -519,7 +529,7 @@ async fn replace_policy_on<C: ConnectionTrait>(
     }
 
     ensure!(
-        has_org_admin(&document),
+        has_member_admin(client, &document).await,
         "policy requires an organization administrator"
     );
     write_policy_on(client, &document, Some(current)).await?;
@@ -594,10 +604,20 @@ fn decide(
         .collect()
 }
 
-fn has_org_admin(document: &PolicyDocument) -> bool {
-    document.grants.iter().any(|grant| {
+/// A departed admin's stale grant cannot manage the policy, so only a current member counts.
+async fn has_member_admin<C: ConnectionTrait>(client: &C, document: &PolicyDocument) -> bool {
+    let admins = document.grants.iter().filter(|grant| {
         grant.role == Role::Admin && grant.resources.contains(&Resource::organization())
-    })
+    });
+    for admin in admins {
+        if validate_subject_on(client, &admin.subject, &document.organization)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn decode_policy(bytes: &[u8], organization: &str) -> Result<PolicyDocument> {
@@ -960,6 +980,31 @@ mod tests {
             .unwrap(),
             vec![false]
         );
+    }
+
+    #[tokio::test]
+    async fn a_departed_admin_does_not_count_as_the_last_administrator() {
+        let db = database().await;
+        let original = bootstrap_on(&db, "root@example.test", "org").await.unwrap();
+        let mut grants = original.grants.clone();
+        grants.push(Grant {
+            subject: "viewer-id".into(),
+            role: Role::Admin,
+            resources: vec![Resource::organization()],
+        });
+        let policy = replace_policy_on(&db, "root@example.test", "org", 1, grants)
+            .await
+            .unwrap();
+        db.execute_unprepared("DELETE FROM org_users WHERE email = 'viewer@example.test'")
+            .await
+            .unwrap();
+
+        let mut demoted = policy.grants.clone();
+        demoted[0].role = Role::Viewer;
+        let refused = replace_policy_on(&db, "root@example.test", "org", 2, demoted).await;
+        assert!(refused.is_err(), "{refused:?}");
+        revoke_subject_on(&db, "org", "root-id").await.unwrap();
+        assert_eq!(read_policy_on(&db, "org").await.unwrap(), policy);
     }
 
     #[tokio::test]

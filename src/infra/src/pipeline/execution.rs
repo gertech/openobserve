@@ -147,6 +147,11 @@ pub async fn enabled_sources(
     .await
 }
 
+/// The enabled realtime pipelines of `org` that run as `subject`, by name.
+pub async fn owned_by(org: &str, subject: &str) -> Result<Vec<String>> {
+    owned_by_on(crate::db::get_orm_client_rw().await, org, subject).await
+}
+
 async fn enabled_sources_on<C: ConnectionTrait>(
     client: &C,
     org: &str,
@@ -177,6 +182,24 @@ async fn enabled_sources_on<C: ConnectionTrait>(
         }
     }
     Ok(enabled)
+}
+
+async fn owned_by_on<C: ConnectionTrait>(
+    client: &C,
+    org: &str,
+    subject: &str,
+) -> Result<Vec<String>> {
+    let sql = "SELECT name FROM pipeline WHERE org = $1 AND execution_subject = $2 AND enabled = true AND source_type = 'realtime' ORDER BY name";
+    let rows = client
+        .query_all(Statement::from_sql_and_values(
+            client.get_database_backend(),
+            sql,
+            [org.into(), subject.into()],
+        ))
+        .await?;
+    rows.iter()
+        .map(|row| Ok(row.try_get::<String>("", "name")?))
+        .collect()
 }
 
 async fn load(sql: &str, org: &str, key: &str) -> Result<Vec<PipelineExecution>> {
@@ -252,5 +275,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(enabled, HashSet::from(["piped".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn owned_pipelines_are_the_subjects_enabled_realtime_ones() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.execute_unprepared("CREATE TABLE pipeline (name TEXT, org TEXT, execution_subject TEXT, enabled BOOLEAN, source_type TEXT)")
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO pipeline VALUES ('b','org','bob',true,'realtime'), ('a','org','bob',true,'realtime'), ('off','org','bob',false,'realtime'), ('sched','org','bob',true,'scheduled'), ('other','org','ann',true,'realtime'), ('elsewhere','org2','bob',true,'realtime')",
+        )
+        .await
+        .unwrap();
+        assert_eq!(owned_by_on(&db, "org", "bob").await.unwrap(), ["a", "b"]);
+        assert!(owned_by_on(&db, "org", "nobody").await.unwrap().is_empty());
     }
 }

@@ -578,8 +578,8 @@ async fn oidc_sessions_and_account_bindings_fail_closed() {
 
     // A pending login lives in the shared store: one callback, from the starting browser only.
     let binding = oidc::random_secret();
-    let stored = format!("{:x}.nonce-value.verifier-value", Sha256::digest(&binding));
-    let pending = openobserve_oidc::PendingLogin::from_stored(&stored, &binding).unwrap();
+    let stored = "nonce-value.verifier-value";
+    let pending = openobserve_oidc::PendingLogin::from_stored(stored).unwrap();
     oidc::browser_transactions::save_pending("state-one", &binding, &pending)
         .await
         .unwrap();
@@ -588,8 +588,16 @@ async fn oidc_sessions_and_account_bindings_fail_closed() {
             .await
             .is_err()
     );
+    oidc::browser_transactions::take_pending("state-one", &binding)
+        .await
+        .unwrap();
+    assert!(
+        oidc::browser_transactions::take_pending("state-one", &binding)
+            .await
+            .is_err()
+    );
     let expired = chrono::Utc::now().timestamp_micros() - 1;
-    oidc::session_store::save_pending("oidc_pl_expired", &stored, expired)
+    oidc::session_store::save_pending("oidc_pl_expired", stored, expired)
         .await
         .unwrap();
     assert!(
@@ -597,16 +605,5 @@ async fn oidc_sessions_and_account_bindings_fail_closed() {
             .await
             .unwrap()
             .is_none()
-    );
-    oidc::browser_transactions::save_pending("state-two", &binding, &pending)
-        .await
-        .unwrap();
-    oidc::browser_transactions::take_pending("state-two", &binding)
-        .await
-        .unwrap();
-    assert!(
-        oidc::browser_transactions::take_pending("state-two", &binding)
-            .await
-            .is_err()
     );
 }

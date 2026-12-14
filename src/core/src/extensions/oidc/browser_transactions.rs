@@ -38,25 +38,25 @@ pub async fn register(binding: &str) -> Result<()> {
     Ok(())
 }
 
-/// The public state selects the cookie. Its independent, secret value binds the browser.
 /// Keeps a login's secrets in the shared store, so its callback may reach any node.
 pub async fn save_pending(state: &str, binding: &str, pending: &PendingLogin) -> Result<()> {
     super::session_store::save_pending(
-        &pending_key(state),
-        &pending.to_stored(binding),
+        &pending_key(state, binding),
+        &pending.to_stored(),
         now_micros() + second_micros(super::TRANSACTION_TTL.as_secs() as i64),
     )
     .await
 }
 
-/// Takes a login's secrets once; a callback from another browser is refused.
+/// Takes a login's secrets once; another browser's callback finds and consumes nothing.
 pub async fn take_pending(state: &str, binding: &str) -> Result<PendingLogin> {
-    let stored = super::session_store::take_pending(&pending_key(state))
+    let stored = super::session_store::take_pending(&pending_key(state, binding))
         .await?
         .context("OIDC login expired or already completed")?;
-    Ok(PendingLogin::from_stored(&stored, binding)?)
+    Ok(PendingLogin::from_stored(&stored)?)
 }
 
+/// The public state selects the cookie. Its independent, secret value binds the browser.
 pub fn cookie_for_state(cfg: &Oidc, state: &str) -> Option<String> {
     valid_state(state).then(|| format!("{}-{state}", transaction_cookie_name(cfg)))
 }
@@ -73,8 +73,9 @@ pub(super) fn pending_markers(headers: &HeaderMap, cfg: &Oidc) -> Vec<String> {
         .collect()
 }
 
-fn pending_key(state: &str) -> String {
-    super::compact_key("pl", state)
+/// The secret binding is part of the key, so only the starting browser can find the login.
+fn pending_key(state: &str, binding: &str) -> String {
+    super::compact_key("pl", &format!("{state}.{binding}"))
 }
 
 fn valid_state(state: &str) -> bool {

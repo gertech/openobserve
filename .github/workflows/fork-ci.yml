@@ -112,6 +112,10 @@ jobs:
       # Tests that run on both stores skip PostgreSQL when this is empty.
       ZO_META_POSTGRES_DSN: ${{ matrix.meta_store == 'postgres' && 'postgres://postgres:password@localhost:5432/postgres' || '' }}
       COVERAGE_NO_REPORT: "true"
+      # Four instrumented links at once exhaust the runner's 16 GB, and four test processes on
+      # four cores starve wall-clock-limited tests.
+      CARGO_BUILD_JOBS: "2"
+      TEST_THREADS: "2"
     services:
       postgres:
         image: postgres:17.5-alpine3.22
