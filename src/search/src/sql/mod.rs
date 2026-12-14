@@ -66,16 +66,14 @@ pub struct Sql {
     pub org_id: String,
     pub stream_type: StreamType,
     pub stream_names: Vec<TableReference>,
-    pub has_match_all: bool, // match_all, only for single stream
     pub equal_items: HashMap<TableReference, Vec<(String, String)>>, /* table_name ->
-                              * [(field_name, value)] */
+                                                                      * [(field_name, value)] */
     pub columns: HashMap<TableReference, HashSet<String>>, // table_name -> [field_name]
     pub aliases: Vec<(String, String)>,                    // field_name, alias
     pub schemas: HashMap<TableReference, Arc<SchemaCache>>,
     pub limit: i64,
     pub offset: i64,
     pub time_range: (i64, i64),
-    pub group_by: Vec<String>,
     /// One entry per ORDER BY key, named by the column, alias or ordinal target it sorts on,
     /// else by its expression text. Empty only when the query has no ORDER BY.
     pub order_by: Vec<(String, OrderBy)>,
@@ -302,7 +300,6 @@ impl Sql {
             org_id: org_id.to_string(),
             stream_type,
             stream_names,
-            has_match_all: match_visitor.has_match_all,
             equal_items: partition_column_visitor.equal_items,
             columns,
             aliases,
@@ -310,7 +307,6 @@ impl Sql {
             limit,
             offset,
             time_range: (query.start_time, query.end_time),
-            group_by,
             order_by,
             histogram_interval,
             timezone: query.timezone.clone(),
@@ -342,18 +338,16 @@ impl std::fmt::Display for Sql {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "sql: {}, time_range: {:?}, stream: {}/{}/{:?}, has_match_all: {}, equal_items: {:?}, aliases: {:?}, limit: {}, offset: {}, group_by: {:?}, order_by: {:?}, histogram_interval: {:?}, sorted_by_time: {}, is_complex: {}",
+            "sql: {}, time_range: {:?}, stream: {}/{}/{:?}, equal_items: {:?}, aliases: {:?}, limit: {}, offset: {}, order_by: {:?}, histogram_interval: {:?}, sorted_by_time: {}, is_complex: {}",
             self.sql,
             self.time_range,
             self.org_id,
             self.stream_type,
             self.stream_names,
-            self.has_match_all,
             self.equal_items,
             self.aliases,
             self.limit,
             self.offset,
-            self.group_by,
             self.order_by,
             self.histogram_interval,
             self.sorted_by_time,
@@ -607,6 +601,19 @@ mod tests {
         for code in [unmarked, calibration] {
             assert!(
                 matches!(code, ErrorCodes::SearchStreamNotFound(ref s) if s == "_o2_ai_chat_events"),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unmarked_query_passes_the_guard_on_the_advisor_streams() {
+        use config::meta::telemetry_advisor::STREAMS;
+        assert!(protected_stream_refusal(STREAMS, None).is_none());
+        for stream in STREAMS {
+            let code = refused_as(resolve_sql(&format!(r#"SELECT * FROM "{stream}""#)).await);
+            assert!(
+                matches!(code, ErrorCodes::SearchStreamNotFound(ref s) if s == stream),
                 "{code:?}"
             );
         }

@@ -17,11 +17,15 @@ use axum::{
     Json,
     extract::{Path, Query},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::Response,
 };
-use config::meta::{destinations::TemplateKind, secret_store::SecretErrorCode};
+use config::meta::{
+    audit::{ChangeAction, ObjectType},
+    destinations::TemplateKind,
+};
 #[cfg(feature = "enterprise")]
 use openobserve_api_common::extractors::Headers;
+use openobserve_api_common::request::bulk_change;
 #[cfg(feature = "enterprise")]
 use openobserve_core::auth::{UserEmail, check_permissions};
 use openobserve_core::{
@@ -29,7 +33,7 @@ use openobserve_core::{
         notifications::preview::{PreviewError, PreviewRequest, preview},
         templates,
     },
-    http::template_error_response as generic_template_error_response,
+    http::template_error_response,
 };
 
 use crate::{
@@ -84,10 +88,12 @@ pub async fn save_template(Path(org_id): Path<String>, Json(tmpl): Json<Template
     };
     let tmpl = tmpl.into(&org_id);
     match templates::save("", tmpl, requested_kind, applies_to, true).await {
-        Ok(v) => MetaHttpResponse::json(
-            MetaHttpResponse::message(StatusCode::OK, "Template saved")
-                .with_id(v.id.map(|id| id.to_string()).unwrap_or_default())
-                .with_name(v.name),
+        Ok(v) => config::meta::audit::AuditChange::created(ObjectType::Template, &v.name).attach(
+            MetaHttpResponse::json(
+                MetaHttpResponse::message(StatusCode::OK, "Template saved")
+                    .with_id(v.id.map(|id| id.to_string()).unwrap_or_default())
+                    .with_name(v.name),
+            ),
         ),
         Err(e) => template_error_response(e),
     }
@@ -421,11 +427,14 @@ pub async fn delete_template_bulk(
         }
     }
 
-    MetaHttpResponse::json(BulkDeleteResponse {
-        successful,
-        unsuccessful,
-        err,
-    })
+    let deleted = successful.iter().map(|id| (ObjectType::Template, id));
+    bulk_change(&org_id, ChangeAction::Delete, deleted).attach(MetaHttpResponse::json(
+        BulkDeleteResponse {
+            successful,
+            unsuccessful,
+            err,
+        },
+    ))
 }
 
 /// GetSystemTemplates
@@ -536,27 +545,11 @@ pub async fn preview_template(
     }
 }
 
-/// A store-ref refusal answers with its code, so the form can name the field it belongs to.
-fn template_error_response(e: db::alerts::templates::TemplateError) -> Response {
-    match e {
-        db::alerts::templates::TemplateError::RefNotAllowedInField => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": SecretErrorCode::RefNotAllowedInField,
-                "message": e.to_string(),
-            })),
-        )
-            .into_response(),
-        e => generic_template_error_response(e),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
     use db::alerts::templates::TemplateError;
-
-    use super::template_error_response;
+    use openobserve_core::http::template_error_response;
 
     fn status(err: TemplateError) -> StatusCode {
         template_error_response(err).status()
@@ -670,17 +663,6 @@ mod tests {
             status(TemplateError::InvalidKind("bogus".to_string())),
             StatusCode::BAD_REQUEST
         );
-    }
-
-    #[tokio::test]
-    async fn a_template_ref_refusal_is_a_400_carrying_its_code() {
-        let response = template_error_response(TemplateError::RefNotAllowedInField);
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], "ref_not_allowed_in_field");
     }
 
     #[test]

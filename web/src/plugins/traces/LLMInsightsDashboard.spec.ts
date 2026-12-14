@@ -76,6 +76,13 @@ const mockHasLoadedOnce = ref(false);
 const mockAvailableStreams = ref<string[]>([]);
 const mockStreamsLoaded = ref(false);
 const mockHealth = ref<DataHealthResponse | null>(null);
+// The panels' own queries (failing tools, cost attribution) and their unmount cancel.
+const mockPanelQuery = vi.fn(async (): Promise<unknown[]> => []);
+const mockPanelCancelAll = vi.fn();
+const mockCompareLoadingA = ref(false);
+const mockCompareCancel = vi.fn(() => {
+  mockCompareLoadingA.value = false;
+});
 
 vi.mock("./composables/useLLMInsights", () => ({
   useLLMInsights: () => ({
@@ -104,6 +111,33 @@ vi.mock("./composables/useLLMDataHealth", () => ({
     fetchHealth: vi.fn(),
     fetchSamples: vi.fn(),
     reset: vi.fn(),
+  }),
+}));
+
+vi.mock("./composables/useLLMStreamQuery", () => ({
+  useLLMStreamQuery: () => ({
+    executeQuery: mockPanelQuery,
+    executeQueryOnce: mockPanelQuery,
+    cancelAll: mockPanelCancelAll,
+  }),
+}));
+
+vi.mock("./composables/useVersionCompare", () => ({
+  useVersionCompare: () => ({
+    loadingA: mockCompareLoadingA,
+    loadingB: ref(false),
+    cancel: mockCompareCancel,
+    windows: ref(null),
+    result: ref(null),
+    errorDiff: ref(null),
+    sparklinesA: ref(null),
+    sparklinesB: ref(null),
+    sampledNote: ref(null),
+    align: ref("sinceRollout"),
+    errorA: ref(null),
+    errorB: ref(null),
+    setPair: vi.fn(),
+    run: vi.fn(),
   }),
 }));
 
@@ -150,7 +184,8 @@ vi.mock("vuex", async (importOriginal) => {
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mount, flushPromises, enableAutoUnmount } from "@vue/test-utils";
+import { mount, flushPromises, enableAutoUnmount, config as vtuConfig } from "@vue/test-utils";
+import { createStore } from "vuex";
 import LLMInsightsDashboard from "./LLMInsightsDashboard.vue";
 import config from "@/aws-exports";
 import { b64DecodeUnicode } from "@/utils/zincutils";
@@ -221,6 +256,8 @@ beforeEach(() => {
   kpiCache.clear();
   queryClient.clear();
   mockP95Unavailable.value = false;
+  mockPanelQuery.mockImplementation(async () => []);
+  mockCompareLoadingA.value = false;
   panelMounts = [];
   for (const k of Object.keys(mockRouteQuery)) delete mockRouteQuery[k];
   mockRouteQuery.type = "stream";
@@ -569,6 +606,201 @@ describe("LLMInsightsDashboard — onUnmounted", () => {
   });
 });
 
+describe("LLMInsightsDashboard — cancel (the header's Cancel)", () => {
+  const originalIsEnterprise = config.isEnterprise;
+  // Vue Test Utils omits the script-setup members from its public-instance type.
+  type ExposedVm = {
+    refresh: () => Promise<void>;
+    cancel: () => void;
+    lastRunAt: number | null;
+    loading: boolean;
+    compareMode: boolean;
+  };
+
+  beforeEach(() => {
+    // Like the real cancelAll: it ends the KPI load and the P95 one.
+    mockCancelAll.mockImplementation(() => {
+      mockLoading.value = false;
+      mockP95Loading.value = false;
+    });
+  });
+
+  afterEach(() => {
+    mockCancelAll.mockReset();
+    config.isEnterprise = originalIsEnterprise;
+  });
+
+  /** Mounts with a load in flight: the summary still out, or landed with only P95 out. */
+  async function mountMidLoad(summaryOut: boolean) {
+    // A cancelled load resolves to null, which the default mock's return type leaves out.
+    const kpiFetch = Promise.withResolvers<null>();
+    mockFetchAll.mockImplementationOnce(() => {
+      mockLoading.value = summaryOut;
+      mockP95Loading.value = true;
+      return kpiFetch.promise as never;
+    });
+    const wrapper = mountDashboard();
+    const vm = wrapper.vm as unknown as ExposedVm;
+    const pending = vm.refresh();
+    await flushPromises();
+    async function cancel() {
+      vm.cancel();
+      // The real cancelAll settles the cancelled queries, so the load returns.
+      kpiFetch.resolve(null);
+      await pending;
+      await flushPromises();
+    }
+    return { wrapper, vm, cancel };
+  }
+
+  it("shows a cancelled state, not a skeleton, stamps no run, and loads again on the next refresh", async () => {
+    const { wrapper, vm, cancel } = await mountMidLoad(true);
+    expect(wrapper.find('[data-test="llm-top-errors"]').exists()).toBe(true);
+
+    await cancel();
+
+    expect(vm.lastRunAt).toBeNull();
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="llm-insights-skeleton"]').exists()).toBe(false);
+    // Unmounted, which stops the panels' own queries.
+    expect(wrapper.find('[data-test="llm-top-errors"]').exists()).toBe(false);
+
+    mockFetchAll.mockClear();
+    await vm.refresh();
+    await flushPromises();
+    expect(mockFetchAll).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="llm-top-errors"]').exists()).toBe(true);
+  });
+
+  it("shows the cancelled state when only P95 was still out, stopping the panels' queries so none fills in", async () => {
+    mockKpi.value = { ...mockKpi.value, requestCount: 10, traceCount: 5 };
+    mockHasLoadedOnce.value = true;
+    const toolsQuery = Promise.withResolvers<unknown[]>();
+    mockPanelQuery.mockImplementation(() => toolsQuery.promise);
+    const { wrapper, cancel } = await mountMidLoad(false);
+    expect(wrapper.find('[data-test="llm-failing-tools"]').exists()).toBe(true);
+    expect(mockPanelQuery).toHaveBeenCalled();
+
+    await cancel();
+
+    expect(mockPanelCancelAll).toHaveBeenCalled();
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(true);
+    toolsQuery.resolve([{ tool: "search", calls: 4, failures: 2 }]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="llm-failing-tools"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="llm-insights-kpi-value"]').exists()).toBe(false);
+  });
+
+  it("shows the cancelled state, not the previous window's totals, on leaving a compare whose main load was cancelled", async () => {
+    mockKpi.value = { ...mockKpi.value, requestCount: 10, traceCount: 5 };
+    mockHasLoadedOnce.value = true;
+    const wrapper = mountDashboard();
+    const vm = wrapper.vm as unknown as ExposedVm;
+    await vm.refresh();
+    await flushPromises();
+    vm.compareMode = true;
+    const kpiFetch = Promise.withResolvers<null>();
+    mockFetchAll.mockImplementationOnce(() => {
+      mockLoading.value = true;
+      return kpiFetch.promise as never;
+    });
+    const pending = vm.refresh(1_700_002_000_000_000, 1_700_003_000_000_000);
+    await flushPromises();
+
+    vm.cancel();
+    kpiFetch.resolve(null);
+    await pending;
+    await wrapper.find('[data-test="llm-insights-compare-exit"]').trigger("click");
+
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="llm-insights-kpi-value"]').exists()).toBe(false);
+  });
+
+  it("shows the dashboard, not a cancelled state, on leaving a compare that was cancelled", async () => {
+    const wrapper = mountDashboard();
+    const vm = wrapper.vm as unknown as ExposedVm;
+    await vm.refresh();
+    await flushPromises();
+    vm.compareMode = true;
+    await flushPromises();
+    expect(wrapper.find('[data-test="llm-top-errors"]').exists()).toBe(false);
+
+    vm.cancel();
+    await wrapper.find('[data-test="llm-insights-compare-exit"]').trigger("click");
+
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="llm-top-errors"]').exists()).toBe(true);
+  });
+
+  it("hands the cancelled state's Refresh to the page, which re-anchors the window, instead of reloading the old one", async () => {
+    const { wrapper, cancel } = await mountMidLoad(true);
+    await cancel();
+    mockFetchAll.mockClear();
+
+    await wrapper.find('[data-test="o2-empty-state-action-refresh"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.emitted("refresh")).toHaveLength(1);
+    expect(mockFetchAll).not.toHaveBeenCalled();
+  });
+
+  it("reads as loading through P95 and a compare run after the summary lands, stamping the run when the summary settles", async () => {
+    const kpiFetch = Promise.withResolvers<null>();
+    mockFetchAll.mockImplementationOnce(() => {
+      mockLoading.value = true;
+      mockP95Loading.value = true;
+      return kpiFetch.promise as never;
+    });
+    const wrapper = mountDashboard();
+    const vm = wrapper.vm as unknown as ExposedVm;
+    const pending = vm.refresh();
+    await flushPromises();
+    expect(vm.loading).toBe(true);
+
+    mockLoading.value = false;
+    const stamp = vm.lastRunAt;
+    expect(stamp).not.toBeNull();
+    expect(vm.loading).toBe(true);
+
+    mockP95Loading.value = false;
+    kpiFetch.resolve(null);
+    await pending;
+    expect(vm.loading).toBe(false);
+    expect(vm.lastRunAt).toBe(stamp);
+
+    vm.compareMode = true;
+    mockCompareLoadingA.value = true;
+    expect(vm.loading).toBe(true);
+    vm.cancel();
+    expect(mockCompareCancel).toHaveBeenCalled();
+    expect(vm.loading).toBe(false);
+  });
+
+  it("starts no query when cancelled while the agents list is still loading", async () => {
+    config.isEnterprise = "true";
+    // No explicit mode: the load waits for the agents list to pick one.
+    delete mockRouteQuery.type;
+    const agentsResult = Promise.withResolvers<{ agents: GenAiAgentListItem[] }>();
+    mockListAgents.mockReturnValue(agentsResult.promise);
+    const wrapper = mountDashboard();
+    const vm = wrapper.vm as unknown as ExposedVm;
+    const pending = vm.refresh();
+    await flushPromises();
+    expect(wrapper.find('[data-test="llm-insights-skeleton"]').exists()).toBe(true);
+
+    vm.cancel();
+    agentsResult.resolve({ agents: [agentAt("omp", "s1", "production", "1")] });
+    await pending;
+    await flushPromises();
+
+    expect(mockFetchAll).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-test="llm-insights-cancelled"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="llm-insights-skeleton"]').exists()).toBe(false);
+  });
+});
+
 describe("LLMInsightsDashboard — onViewTrace", () => {
   it("opens the trace drawer with the current window, without leaving the page", async () => {
     const wrapper = mountDashboard();
@@ -606,13 +838,50 @@ describe("LLMInsightsDashboard — OSS builds (neither isEnterprise nor isCloud 
     config.isCloud = originalIsCloud;
   });
 
-  it("keeps the Stream/Agent toggle (Agent locked) and hides the Compare entry — both need the enterprise-only agent-mapping API", async () => {
+  it("omits the Stream/Agent toggle and the Compare entry, locked or not — both need the enterprise-only agent-mapping API", async () => {
     config.isEnterprise = "false";
     const wrapper = mountDashboard();
     await (wrapper.vm as any).refresh();
     await flushPromises();
-    expect(wrapper.find("[data-test='llm-insights-filter-mode']").exists()).toBe(true);
+    expect(wrapper.find("[data-test='llm-insights-filter-mode']").exists()).toBe(false);
     expect(wrapper.find("[data-test='llm-insights-compare-entry']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='llm-insights-compare-locked']").exists()).toBe(false);
+  });
+
+  // The license lock reads the injected store: the spec's vuex mock cannot reach its preloaded module.
+  const withLockedLicense = async (run: () => Promise<void>) => {
+    const saved = vtuConfig.global.plugins;
+    vtuConfig.global.plugins = [
+      ...saved,
+      createStore({ state: { zoConfig: { features: { ai_observability: "locked" } } } }),
+    ];
+    try {
+      await run();
+    } finally {
+      vtuConfig.global.plugins = saved;
+    }
+  };
+
+  it("omits the license-locked Compare entry although the OSS backend reports AI Observability locked", async () => {
+    config.isEnterprise = "false";
+    await withLockedLicense(async () => {
+      const wrapper = mountDashboard();
+      await (wrapper.vm as any).refresh();
+      await flushPromises();
+      expect(wrapper.find("[data-test='llm-insights-compare-license-locked']").exists()).toBe(
+        false,
+      );
+    });
+  });
+
+  it("shows the license-locked Compare entry on an Enterprise build whose license locks AI Observability", async () => {
+    config.isEnterprise = "true";
+    await withLockedLicense(async () => {
+      const wrapper = mountDashboard();
+      await (wrapper.vm as any).refresh();
+      await flushPromises();
+      expect(wrapper.find("[data-test='llm-insights-compare-license-locked']").exists()).toBe(true);
+    });
   });
 
   it("still shows the toggle on a cloud build (isCloud true) even with isEnterprise false — cloud registers the same enterprise route/backend", async () => {

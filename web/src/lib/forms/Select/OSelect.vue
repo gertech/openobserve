@@ -20,6 +20,7 @@ import OIcon from "@/lib/core/Icon/OIcon.vue";
 import type { IconName } from "@/lib/core/Icon/OIcon.icons";
 import OSpinner from "@/lib/feedback/Spinner/OSpinner.vue";
 import OTooltip from "@/lib/overlay/Tooltip/OTooltip.vue";
+import OSelectChip from "./OSelectChip.vue";
 import OTruncatedText from "@/lib/core/Typography/OTruncatedText.vue";
 import {
   ListboxFilter,
@@ -516,15 +517,8 @@ const selectedValues = computed<SelectPrimitiveValue[]>(() => {
 
 const hasSelection = computed(() => selectedValues.value.some((v) => v !== undefined));
 
-const orderedSelectedValues = computed(() => {
-  if (!props.multiple || !props.chipsInOptionOrder) return selectedValues.value;
-  const rank = new Map(normalizedOptions.value.map((opt, index) => [opt.value, index]));
-  const last = normalizedOptions.value.length;
-  return [...selectedValues.value].sort((a, b) => (rank.get(a) ?? last) - (rank.get(b) ?? last));
-});
-
 const selectedLabels = computed(() => {
-  return orderedSelectedValues.value
+  return selectedValues.value
     .map((selectedValue) => {
       const option = normalizedOptions.value.find(
         (opt) => !opt.expandable && opt.value === selectedValue,
@@ -1449,8 +1443,8 @@ const fieldWidthClass = computed(() => {
                         : 'ps-3',
                     'bg-select-bg',
                     hasError
-                      ? 'border-select-border-error focus:ring-select-border-error/30 data-[state=open]:ring-select-border-error/30 focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]'
-                      : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]',
+                      ? 'border-select-border-error focus:ring-select-border-error data-[state=open]:ring-select-border-error focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]'
+                      : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]',
                     /* Keep the red error border on focus; focus border color applies only when there's no error. */
                     'focus:outline-none',
                     'transition-[color,background-color,border-color,box-shadow] duration-150',
@@ -1500,12 +1494,9 @@ const fieldWidthClass = computed(() => {
                       :label="String(labelText ?? '')"
                       :value="selectedValues[idx]"
                     >
-                      <OTruncatedText
-                        :key="`${idx}-${String(labelText ?? '')}`"
-                        class="rounded-default bg-select-item-selected-bg text-select-item-selected-text inline-block max-w-40 shrink-0 px-2 py-0.5 text-xs leading-none"
-                      >
+                      <OSelectChip :key="`${idx}-${String(labelText ?? '')}`">
                         {{ labelText }}
-                      </OTruncatedText>
+                      </OSelectChip>
                     </slot>
                     <span
                       v-if="overflowSelectedCount > 0"
@@ -2171,8 +2162,8 @@ const fieldWidthClass = computed(() => {
                   labelPosition === 'inside' && label ? '' : 'ps-3',
                   'bg-select-bg',
                   hasError
-                    ? 'border-select-border-error focus:ring-select-border-error/30 data-[state=open]:ring-select-border-error/30 focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]'
-                    : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.125rem] data-[state=open]:ring-[0.125rem]',
+                    ? 'border-select-border-error focus:ring-select-border-error data-[state=open]:ring-select-border-error focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]'
+                    : 'border-select-border hover:border-select-border-hover focus:border-select-border-focus focus:ring-focus-ring-accent data-[state=open]:border-select-border-focus data-[state=open]:ring-focus-ring-accent focus:ring-[0.0625rem] data-[state=open]:ring-[0.0625rem]',
                   /* Keep the red error border on focus; focus border color applies only when there's no error. */
                   'focus:outline-none',
                   'transition-[color,background-color,border-color,box-shadow] duration-150',

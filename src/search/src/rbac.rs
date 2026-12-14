@@ -111,53 +111,6 @@ pub async fn authorize_search(
     reject_query_fn(has_query_fn)
 }
 
-/// Authorizes every query of a multi-stream search against one policy snapshot.
-pub async fn authorize_multi(
-    queries: &[config::meta::search::Request],
-    multi_req: &config::meta::search::MultiStreamRequest,
-    org: &str,
-    stream_type: StreamType,
-    user: &str,
-    event: Option<config::meta::search::SearchEventType>,
-) -> Result<()> {
-    if !infra::rbac::enabled() {
-        return Ok(());
-    }
-    let download = Some(config::meta::search::SearchEventType::Download);
-    let event = if multi_req.search_type == download {
-        download
-    } else {
-        event
-    };
-    authorize_batch(
-        queries.iter().map(|req| req.query.sql.as_str()),
-        org,
-        stream_type,
-        Some(user),
-        event,
-        multi_req.query_fn.is_some() || multi_req.sql.iter().any(|query| query.query_fn.is_some()),
-    )
-    .await
-}
-
-/// Authorizes every query of a partition request against one policy snapshot.
-pub async fn authorize_partition_multi(
-    req: &config::meta::search::MultiSearchPartitionRequest,
-    org: &str,
-    stream_type: StreamType,
-    user: &str,
-) -> Result<()> {
-    authorize_batch(
-        req.sql.iter().map(String::as_str),
-        org,
-        stream_type,
-        Some(user),
-        None,
-        req.query_fn.is_some(),
-    )
-    .await
-}
-
 /// Whether `user` may query the named stream. Callers check it before reading the stream's
 /// schema, whose missing-field reply would reveal the stream's fields.
 pub async fn can_query(user: &str, org: &str, stream_type: StreamType, stream: &str) -> bool {

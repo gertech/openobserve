@@ -47,7 +47,7 @@ import { readMembership } from "@/composables/useDashboardRbac";
 import AddAlert from "@/components/alerts/AddAlert.vue";
 import { toast } from "@/lib/feedback/Toast/useToast";
 import { useI18nTyped } from "@/types/i18n";
-import { clearAlertPrefill } from "@/utils/alerts/alertPrefillStorage";
+import { clearAlertPrefill, readAlertReturnTo } from "@/utils/alerts/alertPrefillStorage";
 import { ALERT_LIST_ALL_STATES } from "@/utils/alerts/alertListLink";
 import {
   dropDraftOfMissingAlert,
@@ -249,7 +249,18 @@ export default defineComponent({
       openAlertList(resolvedFolder);
     };
 
-    const handleCancel = () => openAlertList((route.query.folder as string) || "default");
+    // An edit link may carry no ?folder=; the loaded alert names its own.
+    const handleCancel = () => {
+      // A prefill only seeds a new alert, and only on the URL that names it.
+      const returnTo = !isUpdated.value && route.query.prefill ? readAlertReturnTo() : null;
+      if (returnTo) return router.push(returnTo);
+      return openAlertList(
+        (route.query.folder as string) ||
+          editedAlert.value?.folder_id ||
+          editedAlert.value?.folderId ||
+          "default",
+      );
+    };
 
     watch(
       () => store.state.selectedOrganization.identifier,

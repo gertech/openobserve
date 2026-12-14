@@ -18,6 +18,7 @@
       "logs-table-stream-switch.spec.js",
       "logs-internal-streams.spec.js",
       "logs-11966-value-multiselect-quotes.spec.js",
+      "logs-17061-boolean-value-checkbox.spec.js",
       "logs-explain-sql-mode.spec.js",
       "logs-3322-field-filter-similar-names.spec.js",
       "logs-723-custom-range-sql-limit.spec.js",
@@ -28,7 +29,11 @@
       "logs-16941-editor-field-list.spec.js",
       "logs-16976-include-visualize.spec.js",
       "logs-16952-drilldown.spec.js",
-      "logs-query-placeholder-typewriter.spec.js"
+      "logs-query-placeholder-typewriter.spec.js",
+      "logs-16941-no-fts-word-suggestions.spec.js",
+      "logs-cell-menu-include-exclude.spec.js",
+      "logs-drilldown-stream-switch.spec.js",
+      "logs-org-switch-mid-search.spec.js"
     ],
     "disabled": []
   },
@@ -49,7 +54,17 @@
       "logs-16987-search-rerun-after-tab-and-histogram.spec.js",
       "logs-17219-download-and-field-values.spec.js",
       "logs-17052-filter-bar.spec.js",
-      "logs-17052-display-and-streams.spec.js"
+      "logs-17052-display-and-streams.spec.js",
+      "logs-17734-filter-builder-draft.spec.js",
+      "logs-17734-drilldown-sql-mode-toggle.spec.js",
+      "logs-view-trace-from-row.spec.js",
+      "logs-create-alert-from-logs.spec.js",
+      "logs-multistream-base64-sql.spec.js",
+      "logs-sql-multistream-field-values.spec.js",
+      "logs-large-field-load-more.spec.js",
+      "logs-download-last-run.spec.js",
+      "logs-query-function-state.spec.js",
+      "logs-short-link-login-redirect.spec.js"
     ],
     "disabled": []
   },
@@ -97,7 +112,8 @@
       "dashboard-16901-multi-query-empty-first.spec.js",
       "dashboard-16935-treemap.spec.js",
       "dashboard-2140-pin-after-move.spec.js",
-      "dashboard-2120-import-folder-lock.spec.js"
+      "dashboard-2120-import-folder-lock.spec.js",
+      "dashboard-17724-panel-id-link.spec.js"
     ],
     "disabled": []
   },
@@ -173,7 +189,8 @@
       "metrics-14238-stale-nodata.spec.js",
       "metrics-16290-search-skips-empty-page.spec.js",
       "metrics-16405-label-values-by-prefix.spec.js",
-      "metrics-17163-prefix-counts.spec.js"
+      "metrics-17163-prefix-counts.spec.js",
+      "metrics-ent3955-search-row-narrow-column.spec.js"
     ],
     "disabled": []
   },
@@ -192,8 +209,10 @@
       "login-2962-entry-payload.spec.js",
       "home-16634-oss-overview-no-anomaly.spec.js",
       "home-16699-pinned-dashboard-variable-refresh.spec.js",
-      "oss-enterprise-url-upgrade-screen-16461.spec.js",
-      "oss-locked-feature-hover-16805.spec.js"
+      "oss-enterprise-url-hidden-16461.spec.js",
+      "oss-enterprise-feature-hidden-16805.spec.js",
+      "org-switcher-ent1898-long-name-keeps-id.spec.js",
+      "datetime-3782-relative-range-clamp-msg.spec.js"
     ],
     "disabled": []
   },
@@ -232,9 +251,16 @@
       "logs-16782-landing-cancel.spec.js",
       "logs-16223-recent-search-new-stream.spec.js",
       "logs-16952-url-nav.spec.js",
+      "logs-17739-jump-then-relative.spec.js",
       "logs-16987-saved-view-share.spec.js",
       "logs-16964-page-back-large-rows.spec.js",
-      "logs-17052-views-navigation.spec.js"
+      "logs-17052-views-navigation.spec.js",
+      "logs-cell-copy-value.spec.js",
+      "logs-saved-view-other-stream-type.spec.js",
+      "logs-search-around-download.spec.js",
+      "logs-return-restores-search.spec.js",
+      "logs-relative-range-pagination.spec.js",
+      "logs-histogram-brush-range.spec.js"
     ],
     "disabled": []
   },

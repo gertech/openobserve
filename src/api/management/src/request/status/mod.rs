@@ -251,6 +251,9 @@ struct ConfigResponse<'a> {
     ai_enabled: bool,
     /// AI conversations are stored server-side (`/ai/chats`); IndexedDB is then only a cache.
     ai_chat_persistence_enabled: bool,
+    /// Persisted AI chats may be shared in the org; public links also need
+    /// `public_ai_chat_enabled`.
+    ai_chat_sharing_enabled: bool,
     /// Persisted AI chats may be shared through public links.
     public_ai_chat_enabled: bool,
     /// Longest expiry, in days, a public AI chat link may have.
@@ -278,6 +281,8 @@ struct ConfigResponse<'a> {
     downtimes_enabled: bool,
     fleet_enabled: bool,
     alert_calibration_enabled: bool,
+    /// O2_TELEMETRY_ADVISOR_ENABLED and a licence with the feature; off, the Advisor's pages hide.
+    telemetry_advisor_enabled: bool,
     autoresolve_enabled: bool,
     service_streams_enabled: bool,
     model_pricing_enabled: bool,
@@ -629,6 +634,7 @@ pub async fn zo_config(
     );
     let ai_chat_persistence_enabled =
         enterprise_value!(false, ai_enabled && o2cfg.ai.chat_persistence_enabled);
+    let ai_chat_sharing_enabled = ai_chat_persistence_enabled && cfg.ai_chat_sharing.enabled;
     let incidents_enabled = enterprise_value!(
         false,
         o2cfg.incidents.enabled && check_features(&[Feature::Incidents])
@@ -640,6 +646,11 @@ pub async fn zo_config(
     let alert_calibration_enabled = enterprise_value!(
         false,
         o2cfg.alert_calibration.enabled && check_features(&[Feature::Alerts])
+    );
+    let telemetry_advisor_enabled = enterprise_value!(
+        false,
+        o2_enterprise::enterprise::telemetry_advisor::is_enabled()
+            && o2_enterprise::enterprise::telemetry_advisor::is_licensed()
     );
     // Incident analysis needs RCA on and an agent to answer.
     let incidents_rca_enabled = enterprise_value!(
@@ -845,9 +856,10 @@ pub async fn zo_config(
         ingest_allowed_in_future: cfg.limit.ingest_allowed_in_future,
         ai_enabled,
         ai_chat_persistence_enabled,
-        public_ai_chat_enabled: ai_chat_persistence_enabled && cfg.public_ai_chat.enabled,
+        ai_chat_sharing_enabled,
+        public_ai_chat_enabled: ai_chat_sharing_enabled && cfg.public_ai_chat.enabled,
         public_ai_chat_max_expiry_days: cfg.public_ai_chat.expiry_limit_days(),
-        ai_share_redact_attachments: ai_chat_persistence_enabled,
+        ai_share_redact_attachments: ai_chat_sharing_enabled,
         is_org_admin,
         org_deletion_grace_period_days: openobserve_core::org_cleanup::grace_period_days(),
         dashboard_placeholder: cfg.common.dashboard_placeholder.to_string(),
@@ -865,6 +877,7 @@ pub async fn zo_config(
         downtimes_enabled,
         fleet_enabled,
         alert_calibration_enabled,
+        telemetry_advisor_enabled,
         autoresolve_enabled,
         service_streams_enabled,
         model_pricing_enabled: cfg.common.model_pricing_enabled,
@@ -1354,6 +1367,7 @@ pub async fn config_reload(
         delegated: None,
         fleet_id: None,
         target: None,
+        v2: Default::default(),
     })
     .await;
     (
@@ -1403,6 +1417,7 @@ pub async fn redirect(
         delegated: None,
         fleet_id: None,
         target: None,
+        v2: Default::default(),
     };
 
     let state_cookie = cookies
@@ -1693,6 +1708,7 @@ pub async fn refresh_token_with_dex(
         delegated: None,
         fleet_id: None,
         target: None,
+        v2: Default::default(),
     };
 
     let Some(cookie) = cookies.get("auth_tokens") else {
@@ -2352,6 +2368,7 @@ pub async fn logout(
             delegated: None,
             fleet_id: None,
             target: None,
+            v2: Default::default(),
         })
         .await;
     }

@@ -7,7 +7,7 @@ While RBAC is enabled, a gate in front of both gRPC servers refuses every RPC ex
 | Service | Methods | Enabled behavior |
 | --- | --- | --- |
 | Search | Search | Resolve SQL sources and check the delegated subject or user on every source. |
-| Search | SearchMulti, SearchPartition | Refused by the gate; the handlers carry no delegated identity. |
+| Search | SearchMulti | Refused by the gate; the handlers carry no delegated identity. |
 | Search | GetTable, GetSourcemapFile | Refused by the gate before reading storage. |
 | Search | GetResult, DeleteResult, QueryStatus, CancelQuery, ClusterCancelQuery | Refused by the gate; OSS handlers are unimplemented. |
 | Search | TryAcquire, StartQuery, ReleaseQuery, GetWorkflowInputs | Refused by the gate; OSS handlers are unimplemented. |

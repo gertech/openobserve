@@ -33,6 +33,7 @@ export interface SummarySegment {
  * @param wizardStep - Deprecated; unused.
  * @param previewQuery - The formatted preview query string
  * @param generatedSqlQuery - The generated SQL query for custom conditions (computed property)
+ * @param opensIncident - Creates Incident is on and the org can open incidents
  */
 export function generateAlertSummary(
   formData: any,
@@ -41,6 +42,7 @@ export function generateAlertSummary(
   _wizardStep: number = 6,
   previewQuery: string = "",
   generatedSqlQuery: string = "",
+  opensIncident: boolean = false,
 ): string {
   // Generate summary based on available data
   if (!formData) {
@@ -119,15 +121,10 @@ export function generateAlertSummary(
   }
 
   if (queryText) {
-    // Truncate if longer than 50 characters
-    const maxLength = 48;
-    const truncatedQuery =
-      queryText.length > maxLength ? queryText.substring(0, maxLength) + "..." : queryText;
-
-    // Create clickable span with query
+    // The chip truncates to the card width in CSS; the title carries the whole query.
     const queryLabel = translate("alerts.summary.queryCondition");
     parts.push(
-      `✓ ${queryLabel}: <span class="summary-clickable" data-focus-target="query">${esc(truncatedQuery)}</span>`,
+      `✓ ${queryLabel}: <span class="summary-clickable summary-clickable--query" data-focus-target="query" title="${esc(queryText)}">${esc(queryText)}</span>`,
     );
   }
 
@@ -191,13 +188,24 @@ export function generateAlertSummary(
   const selectedDestinations: string[] = formData.destinations || [];
   // A workflow or on-call team still notifies someone, but only their ids are known here.
   if (!hasDeliveryTarget(formData)) {
+    const noDestination = opensIncident
+      ? "alerts.summary.noDestinationOpensIncident"
+      : "alerts.summary.noDestination";
     parts.push(
-      `✓ ${translate("alerts.summary.sendsTo")}: ${clickable(translate("alerts.summary.noDestination"), "destinations")}`,
+      `✓ ${translate("alerts.summary.sendsTo")}: ${clickable(translate(noDestination), "destinations")}`,
     );
   } else if (selectedDestinations.length > 0) {
     const uniqueNames = Array.from(new Set(selectedDestinations));
     const destText = uniqueNames.join(", ");
     parts.push(`✓ ${translate("alerts.summary.sendsTo")}: ${clickable(destText, "destinations")}`);
+  }
+  if (opensIncident) {
+    const title = String(formData.incident_title_template ?? "").trim();
+    parts.push(
+      title
+        ? `✓ ${translate("alerts.summary.opensIncident")}: ${clickable(title, "incident_title_template")}`
+        : `✓ ${translate("alerts.summary.opensIncident")}`,
+    );
   }
 
   // Cooldown section (only if configured and not real-time)
@@ -233,8 +241,11 @@ export function generateAlertSummary(
   // Add plain English summary first (show from step 1 onwards for better UX)
   const plainEnglish = generatePlainEnglishSummary(formData, destinations, isRealTime, translate);
   if (plainEnglish) {
+    const incidentClause = opensIncident
+      ? translate("alerts.summary.plainEnglish.incidentClause")
+      : "";
     // Return plain English first, then bullet points (with single line break for tighter spacing)
-    return `<div class="plain-english-section">"${esc(plainEnglish)}"</div>\n${bulletPoints}`;
+    return `<div class="plain-english-section">"${esc(plainEnglish + incidentClause)}"</div>\n${bulletPoints}`;
   }
 
   return bulletPoints;

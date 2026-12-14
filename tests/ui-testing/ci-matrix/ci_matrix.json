@@ -326,7 +326,11 @@
       "row-expansion.spec.js",
       "enrichment-table-url.spec.js",
       "functions-form-validation.spec.js",
-      "functions-import-export.spec.js"
+      "functions-import-export.spec.js",
+      "functions-pipeline-usage.spec.js",
+      "functions-js-switch-refused-meta.spec.js",
+      "functions-test-panel-and-errors.spec.js",
+      "functions-editor-drafts-and-links.spec.js"
     ],
     "disabled": [],
     "paths": [
@@ -496,6 +500,7 @@
       "logsNoFtsRecovery.spec.js",
       "logsqueries.cte.spec.js",
       "logsqueries.matchall.spec.js",
+      "logsqueries.sql-comments.spec.js",
       "logsqueries.spec.js",
       "region.spec.js",
       "searchpartition.spec.js",
@@ -504,16 +509,7 @@
       "timezoneDisplay.spec.js",
       "unflattened.spec.js"
     ],
-    "disabled": [
-      {
-        "file": "logsqueries.sql-comments.spec.js",
-        "reason": "silently dead: manifest listed it under the wrong folder, so it never ran; revalidate before enabling"
-      },
-      {
-        "file": "searchJobInspector.spec.js",
-        "reason": "TODO: update for new correlation feature"
-      }
-    ]
+    "disabled": []
   },
   {
     "_comment": "Own shard because isSelectStarForTable() only exists when the server runs with ZO_QUICK_MODE_ENABLED=true. That flag is read once at process start, so it cannot vary between tests sharing a backend \u2014 each shard gets its own OpenObserve process. Every other shard omits quick_mode_enabled and keeps the default (false).",
@@ -588,7 +584,10 @@
       "pipeline-traces.spec.js",
       "pipelines-form-validation.spec.js",
       "pipelines.spec.js",
-      "scheduled-pipeline-query-builder.spec.js"
+      "scheduled-pipeline-query-builder.spec.js",
+      "pipeline-run-outcomes.spec.js",
+      "pipeline-editor-save-paths.spec.js",
+      "pipeline-list-tabs-and-bulk.spec.js"
     ],
     "disabled": [
       {

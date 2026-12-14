@@ -17,6 +17,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { mount, VueWrapper, flushPromises } from "@vue/test-utils";
 import { ref, computed, reactive } from "vue";
 import store from "@/test/unit/helpers/store";
+import appStore from "@/stores";
 import router from "@/test/unit/helpers/router";
 import config from "@/aws-exports";
 
@@ -387,6 +388,7 @@ const sharedStubs = {
       queryRangeRestrictionInHour: null,
       queryRangeRestrictionMsg: null,
       calendarPresets: Boolean,
+      disable: Boolean,
     },
     emits: ["on:date-change", "on:timezone-change"],
     setup() {
@@ -600,6 +602,16 @@ describe("SearchBar", () => {
   });
 
   // -------------------------------------------------------------------------
+  describe("toolbar row height", () => {
+    it("reads the shared toolbar-row height the AI side panel's header also uses", async () => {
+      wrapper = mountSearchBar();
+      await flushPromises();
+
+      expect(wrapper.get("#searchBarComponent > div").classes()).toContain("lg:h-toolbar-row");
+    });
+  });
+
+  // -------------------------------------------------------------------------
   describe("tab toggle visibility", () => {
     it("should render tab toggle buttons on enterprise", async () => {
       wrapper = mountSearchBar();
@@ -615,6 +627,22 @@ describe("SearchBar", () => {
       expect(wrapper.find('[data-test="traces-search-mode-services-catalog-btn"]').exists()).toBe(
         true,
       );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("Service Graph toggle on an OSS build", () => {
+    afterEach(() => {
+      config.isEnterprise = "true";
+    });
+
+    it("omits the toggle when the build is not enterprise and not cloud", async () => {
+      config.isEnterprise = "false";
+      wrapper = mountSearchBar();
+      await flushPromises();
+
+      expect(wrapper.find('[data-test="traces-service-graph-toggle"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="traces-search-mode-traces-btn"]').exists()).toBe(true);
     });
   });
 
@@ -1113,7 +1141,8 @@ describe("SearchBar", () => {
   });
 
   // -------------------------------------------------------------------------
-  describe("Drill down button", () => {
+  describe("Drill down tab", () => {
+    const tab = () => wrapper.find('[data-test="traces-search-mode-drilldown-btn"]');
     const applySearch = () => {
       searchObjInstance.searchApplied = true;
       searchObjInstance.data.errorMsg = "";
@@ -1121,34 +1150,57 @@ describe("SearchBar", () => {
     };
 
     it.each(["spans", "traces"] as const)(
-      "should render right after the tab group in %s mode once a search is applied",
+      "is the last tab of the view group in %s mode, with the Logs Drill down icon and label",
       async (mode) => {
         searchObjInstance.meta.searchMode = mode;
         applySearch();
         wrapper = mountSearchBar();
         await flushPromises();
 
-        const btn = wrapper.find('[data-test="insights-button"]');
-        expect(btn.exists()).toBe(true);
-        expect(btn.text().includes("traces.drillDown")).toBe(
-          !(wrapper.vm as any).shouldHideToolbarButtonText,
-        );
-        const toggleGroup = wrapper.find(".o-toggle-group-stub").element;
-        expect(toggleGroup.nextElementSibling).toBe(
-          wrapper.find('[data-test="insights-button-wrap"]').element,
-        );
+        const items = wrapper.findAll(".o-toggle-group-item-stub");
+        expect(items.at(-1)!.attributes("data-test")).toBe("traces-search-mode-drilldown-btn");
+        expect(tab().attributes("aria-label")).toBe("search.drillDown");
+        expect(tab().findComponent({ name: "OIcon" }).props("name")).toBe("query-stats");
+        expect(tab().attributes("data-state")).toBe("off");
       },
     );
 
+    it("emits drill-down when picked, and never a search mode", async () => {
+      applySearch();
+      wrapper = mountSearchBar();
+      await flushPromises();
+
+      await tab().trigger("click");
+      expect(wrapper.emitted("drill-down")).toHaveLength(1);
+      expect(wrapper.emitted("update:searchMode")).toBeUndefined();
+    });
+
+    it("is the selected tab while Drill down is shown, and another tab leaves it", async () => {
+      searchObjInstance.meta.searchMode = "spans";
+      applySearch();
+      wrapper = mountSearchBar({ drillDownActive: true });
+      await flushPromises();
+
+      expect(tab().attributes("data-state")).toBe("on");
+      expect(
+        wrapper.find('[data-test="traces-search-mode-spans-btn"]').attributes("data-state"),
+      ).toBe("off");
+      await wrapper.find('[data-test="traces-search-mode-spans-btn"]').trigger("click");
+      expect(wrapper.emitted("update:searchMode")).toEqual([["spans"]]);
+    });
+
     it.each(["service-graph", "services-catalog"] as const)(
-      "should be hidden in %s mode",
+      "stays available in %s mode, where the page runs the Spans search first",
       async (mode) => {
         searchObjInstance.meta.searchMode = mode;
         applySearch();
+        searchObjInstance.searchApplied = false;
         wrapper = mountSearchBar();
         await flushPromises();
 
-        expect(wrapper.find('[data-test="insights-button"]').exists()).toBe(false);
+        expect(tab().attributes("disabled")).toBeUndefined();
+        await tab().trigger("click");
+        expect(wrapper.emitted("drill-down")).toHaveLength(1);
       },
     );
 
@@ -1160,156 +1212,49 @@ describe("SearchBar", () => {
         "no stream is selected",
         () => (searchObjInstance.data.stream.selectedStream = { label: "", value: "" }),
       ],
-    ])("shows disabled, in place, with a run-a-query reason when %s", async (_, set) => {
+    ])("is disabled with a run-a-query reason when %s", async (_, set) => {
       applySearch();
       set();
       wrapper = mountSearchBar();
       await flushPromises();
 
-      const btn = wrapper.find('[data-test="insights-button"]');
-      expect(btn.exists()).toBe(true);
-      expect(btn.attributes("disabled")).toBeDefined();
-      await btn.trigger("click");
-      expect(wrapper.emitted("drill-down")).toBeUndefined();
-      const wrap = wrapper.find('[data-test="insights-button-wrap"]');
-      expect(wrap.findComponent({ name: "OTooltip" }).props("content")).toBe(
-        "search.drillDownRunTitle",
+      expect(tab().attributes("disabled")).toBeDefined();
+      expect(tab().attributes("tooltip")).toBe("search.drillDownRunTitle");
+      (wrapper.vm as unknown as { onSearchModeChange: (value: string) => void }).onSearchModeChange(
+        "drilldown",
       );
-      expect(wrap.element.firstElementChild).not.toBe(btn.element);
-      const toggleGroup = wrapper.find(".o-toggle-group-stub").element;
-      expect(toggleGroup.nextElementSibling).toBe(wrap.element);
-    });
-
-    it("stays in place, aria-disabled and inert to clicks, while a search is loading", async () => {
-      applySearch();
-      searchObjInstance.loading = true;
-      wrapper = mountSearchBar();
-      await flushPromises();
-
-      const btn = wrapper.find('[data-test="insights-button"]');
-      expect(btn.exists()).toBe(true);
-      expect(btn.attributes("aria-disabled")).toBe("true");
-      expect(btn.attributes("disabled")).toBeUndefined();
-      await btn.trigger("click");
       expect(wrapper.emitted("drill-down")).toBeUndefined();
-
-      searchObjInstance.loading = false;
-      await flushPromises();
-      expect(btn.attributes("aria-disabled")).toBeUndefined();
-      await btn.trigger("click");
-      expect(wrapper.emitted("drill-down")).toHaveLength(1);
     });
 
-    it("is aria-disabled and inert to clicks when the search found nothing", async () => {
-      applySearch();
-      const hits = searchObjInstance.data.queryResults.hits;
-      searchObjInstance.data.queryResults.hits = [];
-      wrapper = mountSearchBar();
-      await flushPromises();
-
-      const btn = wrapper.find('[data-test="insights-button"]');
-      expect(btn.attributes("aria-disabled")).toBe("true");
-      await btn.trigger("click");
-      expect(wrapper.emitted("drill-down")).toBeUndefined();
-      searchObjInstance.data.queryResults.hits = hits;
-    });
-
-    it("stays available on an empty page when the search total has matches", async () => {
-      applySearch();
-      const { hits, total } = searchObjInstance.data.queryResults;
-      searchObjInstance.data.queryResults.hits = [];
-      searchObjInstance.data.queryResults.total = 1200;
-      wrapper = mountSearchBar();
-      await flushPromises();
-
-      expect(
-        wrapper.find('[data-test="insights-button"]').attributes("aria-disabled"),
-      ).toBeUndefined();
-      searchObjInstance.data.queryResults.hits = hits;
-      searchObjInstance.data.queryResults.total = total;
-    });
-
-    it("should be hidden when the org has no trace streams", async () => {
-      applySearch();
-      searchObjInstance.data.stream.streamLists = [];
-      wrapper = mountSearchBar();
-      await flushPromises();
-
-      expect(wrapper.find('[data-test="insights-button"]').exists()).toBe(false);
-    });
-
-    it("shows disabled in SQL mode, with the reason on its wrapper", async () => {
+    it("is disabled in SQL mode, with the reason as its tooltip", async () => {
       applySearch();
       searchObjInstance.meta.sqlMode = true;
       wrapper = mountSearchBar();
       await flushPromises();
 
-      const btn = wrapper.find('[data-test="insights-button"]');
-      expect(btn.exists()).toBe(true);
-      expect(btn.attributes("disabled")).toBeDefined();
-      await btn.trigger("click");
-      expect(wrapper.emitted("drill-down")).toBeUndefined();
-      const wrap = wrapper.find('[data-test="insights-button-wrap"]');
-      const tooltip = wrap.findComponent({ name: "OTooltip" });
-      expect(tooltip.props("content")).toBe("traces.sqlMode.drillDownDisabled");
-      expect(wrap.element.firstElementChild).not.toBe(btn.element);
+      expect(tab().attributes("disabled")).toBeDefined();
+      expect(tab().attributes("tooltip")).toBe("search.drillDownUnavailableInSqlMode");
       searchObjInstance.meta.sqlMode = false;
     });
 
-    it("should emit drill-down when clicked", async () => {
+    it("is not rendered when the org has no trace streams", async () => {
       applySearch();
+      searchObjInstance.data.stream.streamLists = [];
       wrapper = mountSearchBar();
       await flushPromises();
 
-      await wrapper.find('[data-test="insights-button"]').trigger("click");
-      expect(wrapper.emitted("drill-down")).toHaveLength(1);
+      expect(tab().exists()).toBe(false);
+      expect((wrapper.vm as unknown as { drillDownSlot: boolean }).drillDownSlot).toBe(false);
     });
 
-    describe("steady slot while results load (200% zoom shift)", () => {
-      it("is not rendered when the org has no trace streams", async () => {
-        applySearch();
-        searchObjInstance.data.stream.streamLists = [];
-        wrapper = mountSearchBar();
-        await flushPromises();
-        expect(wrapper.find('[data-test="insights-button-wrap"]').exists()).toBe(false);
-        expect((wrapper.vm as any).drillDownSlot).toBe(false);
-      });
+    it("offers Cancel while Drill down analyses, and cancels only the analysis", async () => {
+      applySearch();
+      wrapper = mountSearchBar({ drillDownAnalyzing: true });
+      await flushPromises();
 
-      it.each(["service-graph", "services-catalog"] as const)(
-        "is not rendered in %s mode",
-        async (mode) => {
-          searchObjInstance.meta.searchMode = mode;
-          applySearch();
-          searchObjInstance.loading = true;
-          wrapper = mountSearchBar();
-          await flushPromises();
-
-          expect(wrapper.find('[data-test="insights-button-wrap"]').exists()).toBe(false);
-        },
-      );
-
-      it("budgets the toolbar the same while loading as once the button is enabled", async () => {
-        const widthSpy = mockToolbarWidth(714);
-        try {
-          applySearch();
-          wrapper = mountSearchBar();
-          await flushPromises();
-          const shown = (wrapper.vm as any).shouldHideToolbarButtonText;
-          wrapper.unmount();
-
-          applySearch();
-          searchObjInstance.loadingStream = true;
-          wrapper = mountSearchBar();
-          await flushPromises();
-
-          expect((wrapper.vm as any).shouldHideToolbarButtonText).toBe(shown);
-          expect(
-            wrapper.find('[data-test="insights-button"]').text().includes("traces.drillDown"),
-          ).toBe(!shown);
-        } finally {
-          widthSpy.mockRestore();
-        }
-      });
+      await wrapper.find('[data-test="traces-search-bar-cancel-btn"]').trigger("click");
+      expect(wrapper.emitted("cancel-drill-down")).toHaveLength(1);
+      expect(wrapper.emitted("cancel-query")).toBeUndefined();
     });
   });
 
@@ -1544,6 +1489,63 @@ describe("SearchBar", () => {
       store.state.zoConfig = { ...store.state.zoConfig, auto_query_enabled: false };
     });
 
+    it("disables Run query and the time range with the reason while the org has no trace stream", async () => {
+      wrapper = mountSearchBar({ noStreamsInOrg: true });
+      await flushPromises();
+      expect(runBtn().attributes("aria-disabled")).toBe("true");
+      expect(runBtn().findComponent({ name: "OTooltip" }).props("content")).toBe(
+        "search.sendDataFirst",
+      );
+      expect(wrapper.findComponent(sharedStubs.DateTime as any).props("disable")).toBe(true);
+    });
+
+    it("keeps the unavailable Run query reachable by keyboard, with the reason as its description", async () => {
+      wrapper = mountSearchBar({ noStreamsInOrg: true });
+      await flushPromises();
+      expect(runBtn().attributes("disabled")).toBeUndefined();
+      const reason = wrapper.find(`[id="${runBtn().attributes("aria-describedby")}"]`);
+      expect(reason.text()).toBe("search.sendDataFirst");
+    });
+
+    // The forced primary fill would hide OButton's disabled look and make the dead button read as live.
+    it("draws the unavailable Run query in the disabled fill, not the forced primary one", async () => {
+      wrapper = mountSearchBar({ noStreamsInOrg: true });
+      await flushPromises();
+      expect(runBtn().classes()).toContain("bg-button-primary-disabled");
+      expect(runBtn().classes()).not.toContain("bg-button-primary!");
+      expect(runBtn().classes()).not.toContain("hover:opacity-90");
+    });
+
+    it("disables the Run query menu caret in the disabled fill while the org has no trace stream", async () => {
+      setAutoRun(false);
+      wrapper = mountSearchBar({ noStreamsInOrg: true });
+      await flushPromises();
+      const caret = wrapper.find('[aria-label="common.moreOptions"]');
+      expect(caret.attributes("disabled")).toBeDefined();
+      expect(caret.classes()).toContain("disabled:bg-button-primary-disabled");
+      expect(caret.classes()).not.toContain("bg-button-primary!");
+      expect(caret.classes()).not.toContain("hover:opacity-90");
+    });
+
+    it("leaves Run query and the time range alone once a trace stream exists", async () => {
+      wrapper = mountSearchBar();
+      await flushPromises();
+      expect(runBtn().attributes("disabled")).toBeUndefined();
+      expect(runBtn().attributes("aria-disabled")).toBeUndefined();
+      expect(runBtn().classes()).toContain("bg-button-primary!");
+      expect(wrapper.findComponent(sharedStubs.DateTime as any).props("disable")).toBeFalsy();
+    });
+
+    it("describes the Auto Run item through ODropdownItem's description, not hand-styled lines", async () => {
+      setAutoRun(true);
+      wrapper = mountSearchBar();
+      await flushPromises();
+      const item = wrapper.find('[data-test="traces-search-bar-live-mode-toggle-btn"]');
+      expect(item.attributes("description")).toBe("search.liveModeDescription");
+      expect(item.find(".text-2xs").exists()).toBe(false);
+      expect(item.find(".font-medium").exists()).toBe(false);
+    });
+
     it("shows pending with auto-run off once a staged edit differs from the last run", async () => {
       setAutoRun(false);
       markRun();
@@ -1713,7 +1715,7 @@ describe("SearchBar", () => {
     const spansBtn = () => wrapper.find('[data-test="traces-search-mode-spans-btn"]');
     const resetBtn = () => wrapper.find('[data-test="traces-search-bar-reset-filters-btn"]');
     const menuReset = () => wrapper.find('[data-test="traces-search-bar-menu-reset-filters-btn"]');
-    const drillDown = () => wrapper.find('[data-test="insights-button"]');
+    const drillDown = () => wrapper.find('[data-test="traces-search-mode-drilldown-btn"]');
     // The bar reports `width`; the left section gets width minus the 14px bar padding.
     const mountAt = async (width: number) => {
       widthSpy = mockToolbarWidth(width + 14);
@@ -1739,7 +1741,7 @@ describe("SearchBar", () => {
     it("keeps every label at full width", async () => {
       await mountAt(1200);
       expect(spansBtn().text()).toContain("traces.spansTab");
-      expect(drillDown().text()).toContain("traces.drillDown");
+      expect(drillDown().text()).toContain("search.drillDown");
       expect(resetBtn().text()).toContain("common.reset");
       expect(menuReset().exists()).toBe(false);
     });
@@ -1747,7 +1749,7 @@ describe("SearchBar", () => {
     it("drops the button labels first and keeps the view toggle labels", async () => {
       await mountAt(700);
       expect(spansBtn().text()).toContain("traces.spansTab");
-      expect(drillDown().text()).not.toContain("traces.drillDown");
+      expect(drillDown().text()).toContain("search.drillDown");
       expect(resetBtn().text()).not.toContain("common.reset");
     });
 
@@ -1755,6 +1757,22 @@ describe("SearchBar", () => {
       await mountAt(500);
       expect(spansBtn().text()).not.toContain("traces.spansTab");
       expect(resetBtn().exists()).toBe(true);
+    });
+
+    it("names every icon-only tab for screen readers and on hover", async () => {
+      await mountAt(500);
+      for (const [id, name] of [
+        ["traces-search-mode-spans-btn", "traces.spansTab"],
+        ["traces-search-mode-traces-btn", "traces.tracesTab"],
+        ["traces-service-graph-toggle", "traces.serviceGraphTab"],
+        ["traces-search-mode-services-catalog-btn", "traces.servicesCatalog.tabLabel"],
+        ["traces-search-mode-drilldown-btn", "search.drillDown"],
+      ]) {
+        const tab = wrapper.find(`[data-test="${id}"]`);
+        expect(tab.text()).not.toContain(name);
+        expect(tab.attributes("aria-label")).toBe(name);
+        expect(tab.attributes("tooltip")).toBe(name);
+      }
     });
 
     it("finally moves Reset into More, where it still resets", async () => {
@@ -2755,17 +2773,17 @@ describe("SearchBar", () => {
 
   // -------------------------------------------------------------------------
   describe("tooltips on icon-only buttons", () => {
-    it("should have the analysis tooltip inside the Drill down button", async () => {
+    it("names the Drill down tab in a tooltip once the tabs show as icons", async () => {
       searchObjInstance.searchApplied = true;
       searchObjInstance.data.stream.streamLists = [{ label: "default", value: "default" }] as any;
+      breakpointState.lgUp = false;
       wrapper = mountSearchBar();
       await flushPromises();
 
-      const tooltip = wrapper
-        .find('[data-test="insights-button"]')
-        .findComponent({ name: "OTooltip" });
-      expect(tooltip.exists()).toBe(true);
-      expect(tooltip.props("content")).toBe("volumeInsights.analyzeTooltipTraces");
+      expect(
+        wrapper.find('[data-test="traces-search-mode-drilldown-btn"]').attributes("tooltip"),
+      ).toBe("search.drillDown");
+      breakpointState.lgUp = true;
     });
   });
 
@@ -3570,6 +3588,24 @@ describe("SearchBar", () => {
     });
   });
 
+  describe("updateQueryValue with a leading bracket", () => {
+    it("keeps SQL Mode on while a statement is typed inside brackets", async () => {
+      searchObjInstance.meta.searchMode = "spans";
+      searchObjInstance.meta.sqlMode = true;
+      searchObjInstance.data.editorValue = "(";
+      wrapper = mountSearchBar();
+      await flushPromises();
+
+      for (const text of ["(", "( SEL", '( SELECT * FROM "default" )']) {
+        (wrapper.vm as any).updateQueryValue(text);
+        expect(searchObjInstance.meta.sqlMode).toBe(true);
+      }
+
+      (wrapper.vm as any).updateQueryValue("(service_name = 'api')");
+      expect(searchObjInstance.meta.sqlMode).toBe(false);
+    });
+  });
+
   describe("recent-searches dropdown and the editor placeholder", () => {
     it("hides the typing placeholder while the dropdown is open, so only one list changes", async () => {
       wrapper = mountSearchBar();
@@ -4247,7 +4283,7 @@ describe("SearchBar", () => {
       };
       const lastToast = () => toastMock.mock.calls.at(-1)?.[0];
 
-      it("inserts the condition into the top-level WHERE, runs, and offers Undo", async () => {
+      it("inserts the condition into the top-level WHERE and runs, with no toast", async () => {
         const typed = `SELECT service_name, count(*) AS n FROM "default" WHERE a = 1 GROUP BY service_name`;
         const setValue = await mountTyped(typed);
 
@@ -4259,12 +4295,7 @@ describe("SearchBar", () => {
         expect(searchObjInstance.data.editorValue).toBe(inserted);
         expect(setValue).toHaveBeenLastCalledWith(inserted);
         expect(wrapper.emitted("searchdata")).toHaveLength(1);
-        expect(lastToast()).toMatchObject({ action: { label: "traces.sqlMode.undo" } });
-
-        lastToast().action.handler();
-        await flushPromises();
-        expect(searchObjInstance.data.editorValue).toBe(typed);
-        expect(wrapper.emitted("searchdata")).toHaveLength(2);
+        expect(toastMock).not.toHaveBeenCalled();
       });
 
       it("inserts the exclude form and creates a WHERE when there is none", async () => {
@@ -4322,19 +4353,14 @@ describe("SearchBar", () => {
         expect(toastMessages()).not.toContain("traces.sqlMode.editWhereToRemove");
       });
 
-      it("Undo puts the exact previous text back, and the condition it owned with it", async () => {
+      it("writes a sidebar tick into the SQL and runs it, with no toast", async () => {
         await mountTyped(`SELECT * FROM "default" WHERE a = 1`);
         await tick("service_name", ["api"]);
-        await tick("service_name", ["api", "db"]);
-        lastToast().action.handler();
-        await flushPromises();
         expect(searchObjInstance.data.editorValue).toBe(
           `SELECT * FROM "default" WHERE a = 1 AND service_name = 'api'`,
         );
-        await tick("service_name", ["api", "x"]);
-        expect(searchObjInstance.data.editorValue).toBe(
-          `SELECT * FROM "default" WHERE a = 1 AND service_name IN ('api','x')`,
-        );
+        expect(wrapper.emitted("searchdata")).toHaveLength(1);
+        expect(toastMock).not.toHaveBeenCalled();
       });
 
       it("never rewrites a condition the user typed: it appends with AND and says to edit the WHERE", async () => {
@@ -4367,7 +4393,45 @@ describe("SearchBar", () => {
         );
       });
 
-      it("unticking takes the value out of its list, and the last one removes the condition, with Undo", async () => {
+      it("quotes a field name that is an SQL word or not a plain name", async () => {
+        const keywords = appStore.state.zoConfig.sql_reserved_keywords;
+        appStore.state.zoConfig = { ...appStore.state.zoConfig, sql_reserved_keywords: ["ORDER"] };
+        try {
+          await mountTyped(`SELECT * FROM "default"`);
+          await tick("order", ["o2"]);
+          expect(searchObjInstance.data.editorValue).toBe(
+            `SELECT * FROM "default" WHERE "order" = 'o2'`,
+          );
+          await tick("9abc", ["x"]);
+          expect(searchObjInstance.data.editorValue).toBe(
+            `SELECT * FROM "default" WHERE "order" = 'o2' AND "9abc" = 'x'`,
+          );
+        } finally {
+          appStore.state.zoConfig = { ...appStore.state.zoConfig, sql_reserved_keywords: keywords };
+        }
+      });
+
+      it("writes the blank row of an _all number field as IS NULL and its values bare", async () => {
+        await mountTyped(`SELECT * FROM "default"`);
+        searchObjInstance.data.stream.fieldsInAll = { n: "Int64" };
+        await tick("n", ["\u0000null", "5"]);
+        expect(searchObjInstance.data.editorValue).toBe(
+          `SELECT * FROM "default" WHERE (json_get_int(_all, 'n') = 5 OR json_get_int(_all, 'n') IS NULL)`,
+        );
+      });
+
+      it("reads the field type from the stream fields when the field is not in _all", async () => {
+        await mountTyped(`SELECT * FROM "default"`);
+        searchObjInstance.data.stream.selectedStreamFields = [
+          { name: "status_code", dataType: "Int64" },
+        ] as any;
+        await tick("status_code", ["\u0000null", "500"]);
+        expect(searchObjInstance.data.editorValue).toBe(
+          `SELECT * FROM "default" WHERE (status_code = 500 OR status_code IS NULL)`,
+        );
+      });
+
+      it("unticking takes the value out of its list, and the last one removes the condition", async () => {
         await mountTyped(`SELECT * FROM "default" WHERE a = 1`);
         await tick("service_name", ["api", "db"]);
         await tick("service_name", ["db"]);
@@ -4378,13 +4442,8 @@ describe("SearchBar", () => {
         expect(searchObjInstance.data.stream.removeFilterField).toBe("");
         expect(searchObjInstance.data.editorValue).toBe(`SELECT * FROM "default" WHERE a = 1`);
         expect(searchObjInstance.data.stream.sqlFieldConditions.service_name).toBeUndefined();
-        expect(lastToast()).toMatchObject({
-          message: "traces.sqlMode.conditionRemoved",
-          action: { label: "traces.sqlMode.undo" },
-        });
-        lastToast().action.handler();
-        await flushPromises();
-        expect(searchObjInstance.data.editorValue).toBe(one);
+        expect(wrapper.emitted("searchdata")).toHaveLength(3);
+        expect(toastMock).not.toHaveBeenCalled();
       });
 
       it("removes nothing the user typed and says to edit the WHERE", async () => {
@@ -4407,22 +4466,125 @@ describe("SearchBar", () => {
         );
       });
 
-      it("Undo does nothing once SQL mode is off or the SQL was edited again", async () => {
-        await mountTyped(`SELECT * FROM "default" WHERE a = 1`);
-        await tick("service_name", ["api"]);
-        const undo = lastToast().action.handler;
-        searchObjInstance.meta.sqlMode = false;
-        searchObjInstance.data.editorValue = "a = 1";
-        await flushPromises();
-        undo();
-        await flushPromises();
-        expect(searchObjInstance.data.editorValue).toBe("a = 1");
-        searchObjInstance.meta.sqlMode = true;
-        searchObjInstance.data.editorValue = `SELECT * FROM "default" WHERE b = 2`;
-        undo();
-        await flushPromises();
-        expect(searchObjInstance.data.editorValue).toBe(`SELECT * FROM "default" WHERE b = 2`);
-        expect(wrapper.emitted("searchdata")).toHaveLength(1);
+      describe("a SELECT typed in Traces over the stored SQL", () => {
+        const stored = `SELECT * FROM "default" WHERE service_name = 'cart'`;
+        const typed = `SELECT * FROM "default" WHERE service_name = 'frontend'`;
+        const storedSql = { sql: stored, conditions: {}, prefill: null, scopeBeforePrefill: null };
+
+        it("offers Undo that brings the stored SQL back without running", async () => {
+          const setValue = await mountTyped(typed);
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          expect(lastToast()).toMatchObject({
+            message: "traces.sqlMode.sqlReplaced",
+            action: { label: "traces.sqlMode.undo" },
+          });
+          lastToast().action.handler();
+          await flushPromises();
+          expect(searchObjInstance.meta.sqlMode).toBe(true);
+          expect(searchObjInstance.data.editorValue).toBe(stored);
+          expect(setValue).toHaveBeenLastCalledWith(stored);
+          expect(wrapper.emitted("searchdata")).toBeUndefined();
+        });
+
+        it.each([
+          ["there was no stored SQL", ""],
+          ["the stored SQL equals the SELECT", typed],
+        ])("says nothing when %s", async (_case, previous) => {
+          await mountTyped(typed);
+          (wrapper.vm as any).offerSqlBack({ ...storedSql, sql: previous });
+          expect(toastMock).not.toHaveBeenCalled();
+        });
+
+        it("closes the Undo toast once the SELECT is edited", async () => {
+          const real = await vi.importActual<typeof import("@/lib/feedback/Toast/useToast")>(
+            "@/lib/feedback/Toast/useToast",
+          );
+          await mountTyped(typed);
+          toastMock.mockImplementationOnce(real.toast);
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          const undoToast = real.toastRecords.at(-1);
+          expect(undoToast?.open).toBe(true);
+          searchObjInstance.data.editorValue = `${typed} LIMIT 5`;
+          await flushPromises();
+          expect(undoToast?.open).toBe(false);
+          real.dismissAll();
+        });
+
+        it("closes the Undo toast once SQL mode is turned off", async () => {
+          const real = await vi.importActual<typeof import("@/lib/feedback/Toast/useToast")>(
+            "@/lib/feedback/Toast/useToast",
+          );
+          await mountTyped(typed);
+          toastMock.mockImplementationOnce(real.toast);
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          const undoToast = real.toastRecords.at(-1);
+          searchObjInstance.meta.sqlMode = false;
+          await flushPromises();
+          expect(undoToast?.open).toBe(false);
+          real.dismissAll();
+        });
+
+        it.each([
+          ["closes on its timer", (record: any) => (record.open = false)],
+          ["the search bar unmounts", () => wrapper.unmount()],
+        ])("stops watching the editor once the Undo toast %s", async (_case, end) => {
+          const real = await vi.importActual<typeof import("@/lib/feedback/Toast/useToast")>(
+            "@/lib/feedback/Toast/useToast",
+          );
+          await mountTyped(typed);
+          const dismiss = vi.fn();
+          toastMock.mockImplementationOnce((options: any) => {
+            const close = real.toast(options);
+            return Object.assign((...args: any[]) => (dismiss(), close(...args)), { id: close.id });
+          });
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          end(real.toastRecords.at(-1));
+          await flushPromises();
+          dismiss.mockClear();
+          searchObjInstance.data.editorValue = "SELECT 1";
+          await flushPromises();
+          expect(dismiss).not.toHaveBeenCalled();
+          real.dismissAll();
+        });
+
+        it("keeps one Undo toast open when it is offered twice", async () => {
+          const real = await vi.importActual<typeof import("@/lib/feedback/Toast/useToast")>(
+            "@/lib/feedback/Toast/useToast",
+          );
+          await mountTyped(typed);
+          toastMock.mockImplementation(real.toast);
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          (wrapper.vm as any).offerSqlBack(storedSql);
+          expect(real.toastRecords.filter((r) => r.open)).toHaveLength(1);
+          toastMock.mockReset();
+          real.dismissAll();
+        });
+
+        it("Undo gives the sidebar its own condition back, so a later tick edits it", async () => {
+          const base = `SELECT * FROM "default"`;
+          await mountTyped(base);
+          await tick("service_name", ["cart"]);
+          const texts = sqlTextsOf(searchObjInstance);
+          texts.leaveSql();
+          const snapshot = {
+            sql: texts.sqlTexts.sql,
+            conditions: { ...searchObjInstance.data.stream.sqlFieldConditions },
+            prefill: texts.sqlTexts.prefill,
+            scopeBeforePrefill: texts.sqlTexts.scopeBeforePrefill,
+          };
+          texts.takeTypedSql(typed);
+          toastMock.mockClear();
+          (wrapper.vm as any).offerSqlBack(snapshot);
+          lastToast().action.handler();
+          await flushPromises();
+          expect(searchObjInstance.data.editorValue).toBe(stored);
+          await tick("service_name", ["cart", "api"]);
+          expect(searchObjInstance.data.editorValue).toBe(
+            `SELECT * FROM "default" WHERE service_name IN ('cart','api')`,
+          );
+          await tick("service_name", []);
+          expect(searchObjInstance.data.editorValue).toBe(base);
+        });
       });
 
       it("writes stored span_kind values and keeps the labels for the ticks", async () => {
