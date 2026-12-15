@@ -244,6 +244,7 @@ pub async fn make_grpc_search_client<T>(
         cfg.limit.query_timeout
     };
     request.set_timeout(std::time::Duration::from_secs(timeout));
+    crate::rbac::grpc::attach_subject(request.metadata_mut());
 
     let token: MetadataValue<_> = node
         .get_auth_token()

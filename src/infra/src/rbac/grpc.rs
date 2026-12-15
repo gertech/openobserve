@@ -17,7 +17,7 @@ use std::task::{Context, Poll};
 
 use futures::future::{Either, Ready, ready};
 use http::{Request, Response};
-use tonic::{Status, body::Body};
+use tonic::{Status, body::Body, metadata::MetadataMap};
 use tower::{Layer, Service};
 
 /// The RPCs that keep working while RBAC is on; each checks its own caller. See docs/rbac/rpc.md.
@@ -31,6 +31,9 @@ const ALLOWED: &[&str] = &[
     "/opentelemetry.proto.collector.logs.v1.LogsService/Export",
     "/arrow.flight.protocol.FlightService/DoGet",
 ];
+
+/// Carries a leader's delegated subject to the querier outside upstream's proto messages.
+const SUBJECT_HEADER: &str = "o2-rbac-subject";
 
 /// Refuses every RPC outside [`ALLOWED`] while RBAC is on, including ones added upstream later.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +97,18 @@ pub fn allowed(path: &str) -> bool {
     ALLOWED.contains(&path)
 }
 
+/// Sends the current [`super::caller::Caller::Subject`], if any, with an outgoing RPC.
+pub fn attach_subject(metadata: &mut MetadataMap) {
+    if let Some(value) = super::caller::subject().and_then(|s| s.parse().ok()) {
+        metadata.insert(SUBJECT_HEADER, value);
+    }
+}
+
+pub fn subject_of(metadata: &MetadataMap) -> Option<String> {
+    let value = metadata.get(SUBJECT_HEADER)?.to_str().ok()?;
+    Some(value.to_owned()).filter(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use proto::cluster_rpc::{
@@ -107,6 +122,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::rbac::caller::{self, Caller};
 
     struct Echo;
 
@@ -156,6 +172,36 @@ mod tests {
         ] {
             assert!(!allowed(path), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_delegated_subject_travels_in_the_metadata() {
+        if std::env::var_os("O2_RBAC_SUBJECT_HEADER_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rbac::grpc::tests::only_a_delegated_subject_travels_in_the_metadata",
+                ])
+                .env("O2_RBAC_SUBJECT_HEADER_CHILD", "1")
+                .env("ZO_RBAC_ENABLED", "true")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let attached = |caller| {
+            caller::scope(caller, async {
+                let mut metadata = MetadataMap::new();
+                attach_subject(&mut metadata);
+                subject_of(&metadata)
+            })
+        };
+        let delegated = attached(Caller::Subject("stable-uuid".into())).await;
+        assert_eq!(delegated.unwrap().as_deref(), Some("stable-uuid"));
+        assert_eq!(attached(Caller::User("a@b.c".into())).await.unwrap(), None);
+        let mut outside = MetadataMap::new();
+        attach_subject(&mut outside);
+        assert_eq!(subject_of(&outside), None);
     }
 
     #[test]

@@ -3413,9 +3413,7 @@ impl AlertExt for Alert {
                 }
             }
 
-            match send_to_destination(self, dest_name, dest_id, destination_type, template, ctx)
-                .await
-            {
+            match send_to_destination(self, dest_id, destination_type, template, ctx).await {
                 Ok(resp) => {
                     outcome.succeeded.push(dest_name.clone());
                     success_message = format!("{success_message} destination {dest_name} {resp};");
@@ -3774,7 +3772,6 @@ pub async fn send_recovery_notification(
         // 202 to one it drops. Body at debug only: it can carry recipient data.
         match send_to_destination(
             alert,
-            dest_name,
             &dest_id,
             &destination_type,
             effective.template(),
@@ -3848,14 +3845,12 @@ async fn build_chart_asset(
 /// destination's metadata before rendering (§5.1).
 async fn send_to_destination(
     alert: &Alert,
-    destination_name: &str,
     destination_id: &str,
     dest_type: &DestinationType,
     template: &Template,
     ctx: &mut NotificationContext,
 ) -> Result<String, anyhow::Error> {
-    super::rbac::recheck_dispatch(alert, destination_name, destination_id, dest_type, template)
-        .await?;
+    super::rbac::recheck_dispatch(alert, destination_id, dest_type, template).await?;
     if matches!(dest_type, DestinationType::SlackApp(_)) {
         ctx.metadata.clear();
         let alert_id = alert.id.map(|id| id.to_string());

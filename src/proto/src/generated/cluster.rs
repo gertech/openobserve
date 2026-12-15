@@ -1126,8 +1126,6 @@ pub struct SearchRequest {
     pub use_cache: bool,
     #[prost(bool, tag = "9")]
     pub clear_cache: bool,
-    #[prost(string, optional, tag = "10")]
-    pub rbac_subject: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

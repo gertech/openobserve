@@ -482,6 +482,44 @@ mod tests {
     }
 
     #[test]
+    fn rbac_a_stored_definition_reads_back_with_its_identity() {
+        crate::ssrf_test_support::isolated(
+            concat!(
+                module_path!(),
+                "::rbac_a_stored_definition_reads_back_with_its_identity"
+            ),
+            &[("ZO_RBAC_ENABLED", "true")],
+            || async {
+                use infra::rbac::caller::{Caller, scope};
+                if !crate::pipeline::tests::meta_store().await {
+                    return;
+                }
+                let pipeline = Pipeline {
+                    id: "rbac_roundtrip_pl".into(),
+                    name: "rbac_roundtrip_pl".into(),
+                    ..local()
+                };
+                let save = crate::pipeline::db::set(&pipeline);
+                scope(Caller::Subject("saver".into()), save)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let stored = infra::pipeline::execution::by_id("org", &pipeline.id).await;
+                let subject = stored.unwrap().unwrap().subject;
+                crate::pipeline::delete_pipeline(&pipeline.id)
+                    .await
+                    .unwrap();
+                assert_eq!(subject.as_deref(), Some("saver"));
+                let gone = infra::pipeline::execution::owned_by("org", "saver").await;
+                assert!(
+                    gone.unwrap().is_empty(),
+                    "a deleted pipeline drops its identity"
+                );
+            },
+        );
+    }
+
+    #[test]
     fn rbac_refuses_writes_into_the_source_of_a_pipeline_without_a_subject() {
         crate::ssrf_test_support::isolated(
             concat!(

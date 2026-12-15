@@ -58,6 +58,7 @@ impl Search for Searcher {
         });
 
         let start = std::time::Instant::now();
+        let subject = infra::rbac::grpc::subject_of(req.metadata());
         let mut req = req.into_inner();
         set_parent_or_trace_id(&tracing::Span::current(), parent_cx, &req.trace_id);
 
@@ -92,7 +93,7 @@ impl Search for Searcher {
                 search(input).await
             }
         };
-        let ret = crate::rbac::grpc_search(&req.rbac_subject, &req.user_id, run).await;
+        let ret = crate::rbac::grpc_search(&subject, &req.user_id, run).await;
 
         let ret = ret.map(|mut ret| {
             ret.set_took(start.elapsed().as_millis() as usize);

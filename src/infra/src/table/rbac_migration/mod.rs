@@ -17,7 +17,6 @@
 
 mod m20261223_000001_add_alert_execution_subject;
 mod m20261224_000001_add_report_execution_context;
-mod m20261225_000001_add_pipeline_execution_subject;
 
 use sea_orm::DatabaseConnection;
 use sea_orm_migration::{MigrationTrait, MigratorTrait, prelude::*};
@@ -26,10 +25,9 @@ use crate::{db::get_orm_client_ddl, dist_lock};
 
 const HISTORY_TABLE: &str = "seaql_migrations_rbac";
 /// The table and column each fork migration adds, in `Migrator::migrations()` order.
-const FORK_COLUMNS: [(&str, &str); 3] = [
+const FORK_COLUMNS: [(&str, &str); 2] = [
     ("alerts", "execution_subject"),
     ("reports", "execution_context"),
-    ("pipeline", "execution_subject"),
 ];
 
 pub struct Migrator;
@@ -40,7 +38,6 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20261223_000001_add_alert_execution_subject::Migration),
             Box::new(m20261224_000001_add_report_execution_context::Migration),
-            Box::new(m20261225_000001_add_pipeline_execution_subject::Migration),
         ]
     }
 
