@@ -18,6 +18,7 @@ import useLogsFieldSource, {
 } from "./useLogsFieldSource";
 import StreamFieldPanel from "./StreamFieldPanel.vue";
 import { MISSING_VALUE_KEY } from "./valueFilterExpression";
+import { EMPTY_TEXT_KEY, NULL_CELL_KEY } from "@/utils/query/fieldValueKeys";
 import type { PanelField } from "./fieldPanel.types";
 
 const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -476,6 +477,15 @@ describe("useLogsFieldSource", () => {
       expect(searchObj.data.stream.streamType).toBe("logs");
       expect(searchObj.data.stream.selectedStream).toEqual(["app"]);
       expect(onStreamChangeMock).toHaveBeenCalledWith("", { origin: "selector" });
+    });
+
+    it("remembers the type the user picks, per org", async () => {
+      store.state.zoConfig = { ...zoConfig, query_on_stream_selection: false };
+      source.changeStreamType("traces");
+      await flushPromises();
+      expect(
+        localStorage.getItem(`oo_logs_stream_type_${store.state.selectedOrganization.identifier}`),
+      ).toBe("traces");
     });
 
     it("drops a delayed list that lands after a newer type switch", async () => {
@@ -1402,9 +1412,54 @@ describe("useLogsFieldSource", () => {
       },
     );
 
+    it.each([
+      { include: ["true"], exclude: [], written: "is_filtered is true" },
+      { include: ["false"], exclude: [], written: "is_filtered is false" },
+      { include: [], exclude: ["true"], written: "is_filtered is not true" },
+      { include: [], exclude: ["false"], written: "is_filtered is not false" },
+    ])(
+      "reads back $written as the boolean value it wrote, not the missing-value row",
+      async ({ include, exclude, written }) => {
+        seed([stream("s1", { schema: [{ name: "is_filtered", type: "Boolean" }] })]);
+        searchObj.data.stream.selectedStreamFields = [
+          field("is_filtered", { dataType: "Boolean" }),
+        ];
+        source.addValueFilters("is_filtered", include, exclude);
+        expect(searchObj.data.stream.addToFilter).toBe(written);
+        searchObj.data.query = searchObj.data.stream.addToFilter;
+        await nextTick();
+        expect(source.activeIncludeValues.value).toEqual(
+          include.length ? { is_filtered: include } : {},
+        );
+        expect(source.activeExcludeValues.value).toEqual(
+          exclude.length ? { is_filtered: exclude } : {},
+        );
+      },
+    );
+
     it("asks the search bar to drop a field's filter when its last value is unticked", () => {
       source.removeFieldFilter("level");
       expect(searchObj.data.stream.removeFilterField).toBe("level");
+    });
+
+    it("keeps a cell's exact '' or null pick apart from the blank row", async () => {
+      seed([stream("s1")]);
+      searchObj.data.query = "level = ''";
+      await nextTick();
+      expect(source.activeIncludeValues.value).toEqual({ level: [EMPTY_TEXT_KEY] });
+      source.addValueFilters("level", [EMPTY_TEXT_KEY, "info"], []);
+      expect(searchObj.data.stream.addToFilter).toBe("(level = '' OR level = 'info')");
+      searchObj.data.query = "level is null";
+      await nextTick();
+      expect(source.activeIncludeValues.value).toEqual({ level: [NULL_CELL_KEY] });
+      source.addValueFilters("level", [NULL_CELL_KEY, "info"], []);
+      expect(searchObj.data.stream.addToFilter).toBe("(level is null OR level = 'info')");
+      // Ticking the blank row over an exact pick writes the blank row once.
+      source.addValueFilters("level", [NULL_CELL_KEY, MISSING_VALUE_KEY], []);
+      expect(searchObj.data.stream.addToFilter).toBe("(level is null OR level = '')");
+      searchObj.data.query = "(level is null OR level = '')";
+      await nextTick();
+      expect(source.activeIncludeValues.value).toEqual({ level: [MISSING_VALUE_KEY] });
     });
 
     it("pre-checks the values the query holds, with embedded quotes undoubled", async () => {
@@ -1417,11 +1472,14 @@ describe("useLogsFieldSource", () => {
       expect(source.activeExcludeValues.value).toEqual({ level: ["it's"] });
       searchObj.data.query = "level='' AND code IS NULL";
       await nextTick();
-      expect(source.activeIncludeValues.value).toEqual({ code: [MISSING_VALUE_KEY] });
+      expect(source.activeIncludeValues.value).toEqual({
+        level: [EMPTY_TEXT_KEY],
+        code: [NULL_CELL_KEY],
+      });
       expect(source.activeExcludeValues.value).toEqual({});
       searchObj.data.query = "(level is null AND (level != 'c' OR level is null))";
       await nextTick();
-      expect(source.activeIncludeValues.value).toEqual({ level: [MISSING_VALUE_KEY] });
+      expect(source.activeIncludeValues.value).toEqual({ level: [NULL_CELL_KEY] });
       expect(source.activeExcludeValues.value).toEqual({ level: ["c"] });
       searchObj.data.query = "level = 'null' AND ok is not true";
       await nextTick();

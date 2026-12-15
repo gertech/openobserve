@@ -27,6 +27,12 @@ use crate::{
     errors::{DbError, Error, Result},
 };
 
+/// `$14` is the version the row must still have, or NULL to write regardless.
+const UPDATE_REALTIME: &str = r#"
+UPDATE pipeline
+    SET version = $1, enabled = $2, name = $3, description = $4, org = $5, source_type = $6, stream_org = $7, stream_name = $8, stream_type = $9, kind = $10, nodes = $11, edges = $12
+    WHERE id = $13 AND ($14 IS NULL OR version = $14);
+"#;
 pub struct SqlitePipelineTable {}
 
 impl SqlitePipelineTable {
@@ -96,12 +102,12 @@ CREATE TABLE IF NOT EXISTS pipeline
         Ok(())
     }
 
-    async fn put(&self, pipeline: &Pipeline) -> Result<()> {
+    async fn put(&self, pipeline: &Pipeline) -> Result<bool> {
         let subject = super::execution::recorded_subject().await;
         let client = CLIENT_RW.clone();
         let mut tx = client.begin().await?;
 
-        if let Err(e) = match &pipeline.source {
+        let result = match &pipeline.source {
             PipelineSource::Realtime(stream_params) => {
                 let (source_type, stream_org, stream_name, stream_type): (&str, &str, &str, &str) = (
                     "realtime",
@@ -117,7 +123,7 @@ CREATE TABLE IF NOT EXISTS pipeline
                     r#"
 INSERT INTO pipeline (id, version, enabled, name, description, org, source_type, stream_org, stream_name, stream_type, kind, nodes, edges)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-    ON CONFLICT DO NOTHING;
+    ON CONFLICT (id) DO NOTHING;
                     "#,
                 )
                 .bind(&pipeline.id)
@@ -150,7 +156,7 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
                     r#"
 INSERT INTO pipeline (id, version, enabled, name, description, org, source_type, derived_stream, kind, nodes, edges)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-    ON CONFLICT DO NOTHING;
+    ON CONFLICT (id) DO NOTHING;
                     "#,
                 )
                 .bind(&pipeline.id)
@@ -167,14 +173,18 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
                 .execute(&mut *tx)
                 .await
             }
-        } {
-            if let Err(e) = tx.rollback().await {
-                log::error!("[SQLITE] rollback push pipeline error: {e}");
+        };
+        let inserted = match result {
+            Ok(done) => done.rows_affected() > 0,
+            Err(e) => {
+                if let Err(e) = tx.rollback().await {
+                    log::error!("[SQLITE] rollback push pipeline error: {e}");
+                }
+                return Err(super::write_error(e));
             }
-            return Err(e.into());
-        }
+        };
 
-        super::execution::record_sqlite(&mut tx, pipeline, subject).await?;
+        super::execution::record_sqlite(&mut tx, pipeline, subject, inserted).await?;
 
         if let Err(e) = tx.commit().await {
             log::error!("[SQLITE] commit push pipeline error: {e}");
@@ -183,15 +193,15 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
 
         // release lock
         drop(client);
-        Ok(())
+        Ok(inserted)
     }
 
-    async fn update(&self, pipeline: &Pipeline) -> Result<()> {
+    async fn update(&self, pipeline: &Pipeline, expected_version: Option<i32>) -> Result<bool> {
         let subject = super::execution::recorded_subject().await;
         let client = CLIENT_RW.clone();
         let mut tx = client.begin().await?;
 
-        if let Err(e) = match &pipeline.source {
+        let result = match &pipeline.source {
             PipelineSource::Realtime(stream_params) => {
                 let (source_type, stream_org, stream_name, stream_type): (&str, &str, &str, &str) = (
                     "realtime",
@@ -203,28 +213,27 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
                     config::meta::pipeline::PipelineKind::User => "user",
                     config::meta::pipeline::PipelineKind::Evaluation => "evaluation",
                 };
-                sqlx::query(
-                    r#"
-UPDATE pipeline
-    SET version = $1, enabled = $2, name = $3, description = $4, org = $5, source_type = $6, stream_org = $7, stream_name = $8, stream_type = $9, kind = $10, nodes = $11, edges = $12
-    WHERE id = $13;
-                    "#,
-                )
-                .bind(pipeline.version)
-                .bind(pipeline.enabled)
-                .bind(&pipeline.name)
-                .bind(&pipeline.description)
-                .bind(&pipeline.org)
-                .bind(source_type)
-                .bind(stream_org)
-                .bind(stream_name)
-                .bind(stream_type)
-                .bind(kind_str)
-                .bind(json::to_string(&pipeline.nodes).expect("Serializing pipeline nodes error"))
-                .bind(json::to_string(&pipeline.edges).expect("Serializing pipeline edges error"))
-                .bind(&pipeline.id)
-                .execute(&mut *tx)
-                .await
+                sqlx::query(UPDATE_REALTIME)
+                    .bind(pipeline.version)
+                    .bind(pipeline.enabled)
+                    .bind(&pipeline.name)
+                    .bind(&pipeline.description)
+                    .bind(&pipeline.org)
+                    .bind(source_type)
+                    .bind(stream_org)
+                    .bind(stream_name)
+                    .bind(stream_type)
+                    .bind(kind_str)
+                    .bind(
+                        json::to_string(&pipeline.nodes).expect("Serializing pipeline nodes error"),
+                    )
+                    .bind(
+                        json::to_string(&pipeline.edges).expect("Serializing pipeline edges error"),
+                    )
+                    .bind(&pipeline.id)
+                    .bind(expected_version)
+                    .execute(&mut *tx)
+                    .await
             }
             PipelineSource::Scheduled(derived_stream) => {
                 let (source_type, derived_stream_str) = (
@@ -240,7 +249,7 @@ UPDATE pipeline
                     r#"
 UPDATE pipeline
     SET version = $1, enabled = $2, name = $3, description = $4, org = $5, source_type = $6, derived_stream = $7, kind = $8, nodes = $9, edges = $10
-    WHERE id = $11;
+    WHERE id = $11 AND ($12 IS NULL OR version = $12);
                     "#,
                 )
                 .bind(pipeline.version)
@@ -254,17 +263,22 @@ UPDATE pipeline
                 .bind(json::to_string(&pipeline.nodes).expect("Serializing pipeline nodes error"))
                 .bind(json::to_string(&pipeline.edges).expect("Serializing pipeline edges error"))
                 .bind(&pipeline.id)
+                .bind(expected_version)
                 .execute(&mut *tx)
                 .await
             }
-        } {
-            if let Err(e) = tx.rollback().await {
-                log::error!("[SQLITE] rollback push pipeline error: {e}");
+        };
+        let updated = match result {
+            Ok(done) => done.rows_affected() > 0,
+            Err(e) => {
+                if let Err(e) = tx.rollback().await {
+                    log::error!("[SQLITE] rollback push pipeline error: {e}");
+                }
+                return Err(super::write_error(e));
             }
-            return Err(e.into());
-        }
+        };
 
-        super::execution::record_sqlite(&mut tx, pipeline, subject).await?;
+        super::execution::record_sqlite(&mut tx, pipeline, subject, updated).await?;
 
         if let Err(e) = tx.commit().await {
             log::error!("[SQLITE] commit push pipeline error: {e}");
@@ -273,7 +287,7 @@ UPDATE pipeline
 
         // release lock
         drop(client);
-        Ok(())
+        Ok(updated)
     }
 
     async fn get_by_stream(&self, stream_params: &StreamParams) -> Result<Vec<Pipeline>> {
@@ -554,6 +568,89 @@ mod tests {
             matches!(kind, Ok(config::meta::pipeline::PipelineKind::Evaluation)),
             "{kind:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_an_update_with_a_stale_version_writes_nothing() {
+        let pool = pool_with_unreadable_rows().await;
+        sqlx::query("ALTER TABLE pipeline ADD COLUMN kind TEXT;")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let update = |version: i32, name: &'static str, expected: Option<i32>| {
+            sqlx::query(UPDATE_REALTIME)
+                .bind(version)
+                .bind(true)
+                .bind(name)
+                .bind("")
+                .bind("o")
+                .bind("realtime")
+                .bind("o")
+                .bind("s")
+                .bind("logs")
+                .bind("user")
+                .bind("[]")
+                .bind("[]")
+                .bind("p1_good")
+                .bind(expected)
+        };
+        let first = update(2, "first", Some(1)).execute(&pool).await.unwrap();
+        assert_eq!(first.rows_affected(), 1);
+        let stale = update(2, "second", Some(1)).execute(&pool).await.unwrap();
+        assert_eq!(
+            stale.rows_affected(),
+            0,
+            "a writer that read version 1 lost the race"
+        );
+        let forced = update(2, "forced", None).execute(&pool).await.unwrap();
+        assert_eq!(forced.rows_affected(), 1);
+        let name: String = sqlx::query_scalar("SELECT name FROM pipeline WHERE id = 'p1_good';")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(name, "forced");
+    }
+
+    #[tokio::test]
+    async fn test_a_recreated_pipeline_is_not_overwritten_by_a_stale_extension() {
+        let pool = pool_with_unreadable_rows().await;
+        sqlx::query("ALTER TABLE pipeline ADD COLUMN kind TEXT;")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM pipeline WHERE id = 'p1_good';")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The Advisor recreates its pipeline under the same id with a fresh, random version.
+        sqlx::query("INSERT INTO pipeline (id, version, enabled, name, org, source_type, nodes, edges) VALUES ('p1_good', 7, true, 'recreated', 'o', 'realtime', '[]', '[]');")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stale = sqlx::query(UPDATE_REALTIME)
+            .bind(2)
+            .bind(true)
+            .bind("stale extension")
+            .bind("")
+            .bind("o")
+            .bind("realtime")
+            .bind("o")
+            .bind("s")
+            .bind("logs")
+            .bind("user")
+            .bind("[]")
+            .bind("[]")
+            .bind("p1_good")
+            .bind(Some(1))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stale.rows_affected(), 0);
+        let name: String = sqlx::query_scalar("SELECT name FROM pipeline WHERE id = 'p1_good';")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(name, "recreated");
     }
 
     #[tokio::test]

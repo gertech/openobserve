@@ -306,11 +306,7 @@ const http = ({ headers } = {} as any) => {
                 config.isCloud == "true" ||
                 error.response?.data?.reason === "rbac_denied") &&
               !error.config?.skipAccessToast &&
-              !error.config?.silentForbidden &&
-              !(
-                typeof error.response.data?.code === "string" &&
-                error.response.data.code.startsWith("secret_")
-              )
+              !error.config?.silentForbidden
             ) {
               recordRefusal(error);
             }

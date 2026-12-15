@@ -84,7 +84,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               @service-graph-refresh="serviceGraphRef?.refresh()"
               @services-catalog-refresh="servicesCatalogRef?.refresh()"
               @filter-builder-growth="filterBuilderGrowth = $event"
-              @drill-down="searchResultRef?.openComparison()"
+              @drill-down="onDrillDownTab"
+              :drill-down-analyzing="drillDownAnalyzing"
+              :no-streams-in-org="
+                streamListLoaded &&
+                !searchObj.loadingStream &&
+                searchObj.data.stream.streamLists.length === 0
+              "
+              :drill-down-active="drillDownActive || drillDownHeldBySql"
+              @cancel-drill-down="searchResultRef?.cancelDrillDown()"
               :assistant-set="assistantSet"
               @assistant-set-cleared="onAssistantSetCleared"
               @sql-stream-change="onSqlStreamChange"
@@ -127,10 +135,37 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               id="tracesThirdLevel"
               class="traces-search-result-container relative-position relative h-full"
             >
-              <!-- Drill down teleports into this; it covers the results so their scroll and brush state survive. -->
-              <div id="traces-drill-down-page" class="absolute inset-0 z-20 hidden has-[>*]:flex" />
+              <!-- The Drill down tab teleports into this; it covers the results so their scroll and brush state survive. -->
+              <div
+                id="traces-drill-down-page"
+                class="bg-surface-base absolute inset-0 z-20 hidden flex-col has-[>*]:flex"
+              >
+                <!-- Same unavailable state as the Logs Drill down tab, so SQL mode reads alike on both pages. -->
+                <template v-if="drillDownHeldBySql">
+                  <DrilldownStreamRow>
+                    <LogsDrillDownStreamSelect
+                      :streams="drillDownPickerStreams"
+                      :model-value="searchObj.data.stream.selectedStream.value ?? null"
+                      @update:model-value="onDrillDownStreamChange"
+                    />
+                  </DrilldownStreamRow>
+                  <OEmptyState
+                    class="min-h-0 flex-1"
+                    size="hero"
+                    :title="t('search.drillDownUnavailableInSqlMode')"
+                    :description="t('search.drillDownSqlModeDescriptionKept')"
+                    :action-label="t('search.drillDownTurnOffSqlMode')"
+                    action-id="turn-off-sql-mode"
+                    data-test="traces-drill-down-sql-mode-text"
+                    @action="turnOffSqlMode"
+                  />
+                </template>
+              </div>
               <!-- Note: Splitter max-height to be dynamically calculated with JS -->
+              <!-- Hidden as well as inert, so the covered field list is no second visible copy of the Drill down one. -->
               <OSplitter
+                :inert="drillDownActive || undefined"
+                :class="{ invisible: drillDownActive || drillDownHeldBySql }"
                 v-model="searchObj.config.splitterModel"
                 :limits="isMobile ? [0, 0] : searchObj.config.splitterLimit"
                 separatorClass="w-px"
@@ -148,6 +183,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                       data-test="traces-search-index-list"
                       class="h-full"
                     >
+                      <template #no-stream>
+                        <div class="mt-1 w-full">
+                          <OEmptyState
+                            data-test="traces-search-no-stream-selected"
+                            preset="no-stream-selected"
+                            size="inline"
+                            icon="database"
+                          />
+                        </div>
+                      </template>
                       <template v-if="assistantSet.has('stream')" #picker-after>
                         <OTag
                           variant="primary-soft"
@@ -348,6 +393,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         @open-group="onOpenGroup"
                         @update:scope="onScopeChange"
                         @update:groupBy="onGroupByChange"
+                        @drill-down-analyzing="drillDownAnalyzing = $event"
+                        @drill-down-active="drillDownActive = $event"
+                        :drill-down-pending="drillDownPending"
+                        @metrics:show-spans="onDrillDownShowSpans"
+                        @metrics:group-by="onDrillDownGroupBy"
+                        @request:stream-change="onDrillDownStreamChange"
                       >
                         <template #ai-door>
                           <AiEntryButton v-bind="tracesErrorDoor" appearance="chip" />
@@ -415,7 +466,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       size="sm"
       :primary-button-label="t('traces.index.switchStream')"
       :secondary-button-label="t('traces.index.cancel')"
-      @click:primary="applyStreamChange(streamChangeDialog.pendingStream)"
+      @click:primary="applyStreamChange(streamChangeDialog.pendingStream, streamChangeDialog.run)"
       @click:secondary="streamChangeDialog.show = false"
     >
       <p>{{ t("traces.index.changeStreamMessage") }}</p>
@@ -444,7 +495,7 @@ import { useStore } from "vuex";
 import { raw, useI18nTyped } from "@/types/i18n";
 import { tracesDoorBase, tracingQueryBuild } from "@/plugins/traces/tracesDoors";
 import { isStreamPick } from "@/components/commandPalette/resourceRoutes";
-import { useRouter } from "vue-router";
+import { useRouter, type LocationQuery } from "vue-router";
 import {
   ASSISTANT_SET_QUERY_KEY,
   decodeAssistantSet,
@@ -454,6 +505,7 @@ import {
 import OTag from "@/lib/core/Badge/OTag.vue";
 import { assistantGlyph } from "@/components/ai-assistant/common/glyphs";
 import { HOME_RETURN_QUERY_KEY } from "@/composables/goto/homeReturn";
+import { TRACES_DRILLDOWN_URL_KEYS } from "@/plugins/traces/metrics/tracesDrillDownState";
 
 import useTraces from "@/composables/useTraces";
 import { useTracesHistoryRestore } from "@/composables/useTracesHistoryRestore";
@@ -538,6 +590,10 @@ import ODrawer from "@/lib/overlay/Drawer/ODrawer.vue";
 import useBreakpoint from "@/composables/useBreakpoint";
 import OSplitter from "@/lib/core/Splitter/OSplitter.vue";
 import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
+import LogsDrillDownStreamSelect from "@/plugins/logs/LogsDrillDownStreamSelect.vue";
+import DrilldownStreamRow from "@/plugins/logs/drilldown/DrilldownStreamRow.vue";
+import type { PickerStream } from "@/composables/useStreamPickerOptions";
+import { tracesPickerStreams } from "@/plugins/traces/tracesPickerStreams";
 import QueryErrorState from "@/components/common/QueryErrorState.vue";
 import TracesNoDataState from "@/plugins/traces/TracesNoDataState.vue";
 import FirstDataPanel from "@/components/ingestion/FirstDataPanel.vue";
@@ -645,11 +701,77 @@ const correlationFilters = useCorrelationFilters({
     searchObj.data.editorValue = whereClause;
   },
   querySource: () => searchObj.data.editorValue,
+  keyScope: "traces_page",
 });
 correlationFilters.watchQuery();
 
 const searchResultRef = ref<any>(null);
+// Drill down's own queries are in flight; the run button offers Cancel for them.
+const drillDownAnalyzing = ref(false);
+// The Drill down tab is shown over the Spans or Traces search it analyses.
+const drillDownActive = ref(false);
+// Picked from a view without a search; the Spans dashboard opens it on mount.
+const drillDownPending = ref(false);
+watch(drillDownActive, (active) => {
+  if (active) drillDownPending.value = false;
+});
+// SQL mode keeps the tab with an unavailable state, as Logs does; turning it off reopens Drill down.
+const drillDownHeldBySql = ref(false);
+const onSqlModeChange = (sql: boolean) => {
+  if (sql && drillDownActive.value) {
+    searchResultRef.value?.closeDrillDown?.();
+    drillDownActive.value = false;
+    drillDownHeldBySql.value = true;
+    return;
+  }
+  if (!sql && drillDownHeldBySql.value) {
+    drillDownHeldBySql.value = false;
+    drillDownPending.value = true;
+  }
+};
+watch(() => !!searchObj.meta.sqlMode, onSqlModeChange);
+const drillDownPickerStreams = computed<PickerStream[]>(() =>
+  tracesPickerStreams(searchObj.data.stream.streamLists),
+);
+
+// A loaded link's Drill down keys, kept until the dashboard mounts after the first search and restores them.
+let drillDownFromUrl: Record<string, string> | null = null;
+const holdDrillDownFromUrl = () => {
+  const query = router.currentRoute.value.query;
+  drillDownFromUrl = null;
+  if (query.drilldown !== "true" || query.sql_mode === "true") return;
+  drillDownFromUrl = {};
+  for (const key of TRACES_DRILLDOWN_URL_KEYS) {
+    const value = query[key];
+    if (typeof value === "string") drillDownFromUrl[key] = value;
+  }
+};
+watch(drillDownActive, (active) => {
+  if (active) drillDownFromUrl = null;
+});
+// Leaving for a view without Drill down drops the link's request.
+watch(
+  () => searchObj.meta.searchMode,
+  (mode) => {
+    if (mode !== "spans" && mode !== "traces") drillDownFromUrl = null;
+  },
+);
+// The dashboard owns the drilldown* keys; a URL written while it is closed must not carry stale ones.
+const withoutClosedDrillDown = (query: LocationQuery): LocationQuery => {
+  if (drillDownActive.value) return query;
+  for (const key of TRACES_DRILLDOWN_URL_KEYS) delete query[key];
+  if (drillDownFromUrl) Object.assign(query, drillDownFromUrl);
+  return query;
+};
+// An unmounted Drill down never reports its analysis ending.
+watch(searchResultRef, (instance) => {
+  if (instance) return;
+  drillDownAnalyzing.value = false;
+  drillDownActive.value = false;
+});
 const searchBarRef = ref(null);
+// Leaves SQL mode the way the toolbar switch does: the SQL is kept and the filter runs.
+const turnOffSqlMode = () => searchBarRef.value?.setSqlMode?.(false);
 const serviceGraphRef = ref<any>(null);
 const servicesCatalogRef = ref<any>(null);
 // The toolbar's one refresh button shows whichever of these two tabs is open.
@@ -746,7 +868,8 @@ let pageGeneration = 0;
 let pageLoaded = false;
 // A landing claimed by a load the page left mid-way, replayed by the next load.
 let pendingLanding: { run: boolean } | null = null;
-let streamListLoaded = false;
+// Only a list this page loaded can prove the org empty; a pending or failed fetch keeps Run.
+const streamListLoaded = ref(false);
 // The view (stream, mode, query) whose results last landed; a failed re-run of the same view keeps them on screen.
 let lastSettledViewKey = "";
 // The page the rows on screen were read with; a failed refresh puts the pager back on it with them.
@@ -816,7 +939,7 @@ async function getStreamList(): Promise<{ fieldsReady: Promise<void> } | null> {
   try {
     const res = await getStreams("traces", false);
     if (generation !== pageGeneration) return null;
-    streamListLoaded = true;
+    streamListLoaded.value = true;
     searchObj.data.streamResults = res;
 
     if (res.list.length > 0) {
@@ -1329,6 +1452,8 @@ async function getQueryData(
     if (!isPagination && runBlocked()) {
       // A blocked run answers with its reason, so the Run button no longer waits on it.
       cancelMainSearch();
+      // No results mount for a blocked run, so a pending Drill down would open on a later, unrelated one.
+      drillDownPending.value = false;
       searchObj.data.appliedEditorValue = String(searchObj.data.editorValue ?? "");
       searchObj.meta.lastRunSignature = tracesSearchRunSignature(searchObj);
       sqlRanView.value = sqlHasSecondStatement() ? searchObj.meta.searchMode : null;
@@ -1835,6 +1960,7 @@ const showSearchCancelled = () => {
 };
 
 const cancelSearch = () => {
+  drillDownPending.value = false;
   // Cancel dashboard panel queries (RenderDashboardCharts via usePanelDataLoader)
   window.dispatchEvent(new Event("cancelQuery"));
   if (!currentSearchTraceId) return;
@@ -1941,7 +2067,7 @@ function applyQueryRangeLimit(settings: { max_query_range?: number }) {
   datetime.queryRangeRestrictionMsg = t("search.queryRangeRestrictionMsg", {
     range: hours > 1 ? hours + " hours" : hours + " hour",
   });
-  // The picker fits a too-long relative period to a new limit silently, so the clamp is noted here.
+  // The clamped period reaches the picker before its limit prop does, so the picker cannot note the cut.
   if (datetime.type === "relative") clampRelativeWindow(datetime);
 }
 
@@ -2013,7 +2139,7 @@ const isAutoRunOff = () => !!store.state.zoConfig?.auto_query_enabled && !search
 
 // Until this page has the list, an empty one means "not loaded yet"; a loaded list refreshes behind the results.
 const beginStreamLoad = () => {
-  if (!streamListLoaded || !searchObj.data.stream.streamLists.length) {
+  if (!streamListLoaded.value || !searchObj.data.stream.streamLists.length) {
     searchObj.loadingStream = true;
   }
 };
@@ -2168,7 +2294,9 @@ async function initializePage() {
   const leftOrg = lastOrg && lastOrg !== store.state.selectedOrganization.identifier ? lastOrg : "";
   if (leftOrg) {
     resetSearchObj();
+    streamListLoaded.value = false;
   }
+  holdDrillDownFromUrl();
   restoreUrlQueryParams();
   // A handoff URL from Service Graph / Services Catalog (or a bookmark of one)
   // carries a prebuilt filter; apply it before the first query runs.
@@ -2270,6 +2398,7 @@ onActivated(async () => {
   if (searchObj.organizationIdentifier != store.state.selectedOrganization.identifier) {
     const leftOrg = searchObj.organizationIdentifier;
     resetSearchObj();
+    streamListLoaded.value = false;
     restoreUrlQueryParams();
     await loadPageData({ leftOrg });
     if (left()) return;
@@ -2395,6 +2524,7 @@ function carriedQuery(): Record<string, string> {
   if (typeof homeReturn === "string") carried[HOME_RETURN_QUERY_KEY] = homeReturn;
   if (assistantSet.value.size > 0)
     carried[ASSISTANT_SET_QUERY_KEY] = encodeAssistantSet([...assistantSet.value]);
+  if (drillDownFromUrl && !drillDownActive.value) Object.assign(carried, drillDownFromUrl);
   return carried;
 }
 
@@ -2476,7 +2606,7 @@ const onMetricsEditorFilterSet = (text: string) => {
   if (store.state.zoConfig?.auto_query_enabled && searchObj.meta.liveMode) searchData();
 };
 
-// With auto-run off the comparison filter stays staged like any other edit; Run applies it and closes Drill down.
+// With auto-run off a Drill down filter stays staged like any other edit; Run applies it.
 const onMetricsEditorFilterRun = (text: string) => {
   searchObj.data.editorValue = text;
   searchBarRef.value?.setEditorValue?.(text);
@@ -2497,9 +2627,25 @@ const onErrorOnlyToggled = (value: boolean) => {
 };
 
 // Handler for Search Mode toggle (Service Graph / Traces / Spans / Services Catalog); `entrySql` is a history entry's own SQL.
-const onSearchModeChange = (mode: TraceSearchMode, entrySql?: string) => {
+const onSearchModeChange = (
+  mode: TraceSearchMode,
+  entrySql?: string,
+  options: { openDrillDown?: boolean } = {},
+) => {
+  const leavingDrillDown = drillDownActive.value || drillDownHeldBySql.value;
+  drillDownHeldBySql.value = false;
+  // Only the Drill down tab's own move to Spans keeps a request to open it.
+  if (!options.openDrillDown) drillDownPending.value = false;
+  if (drillDownActive.value) {
+    searchResultRef.value?.closeDrillDown?.();
+    drillDownActive.value = false;
+  }
+  // Leaving the Drill down tab for the view it sits on shows that view as it was, without a new search.
+  if (leavingDrillDown && mode === searchObj.meta.searchMode) return;
   statementInTraces.value = false;
+  const stored = storedSqlOffscreen();
   const { view, waitForRun } = normalizeTracesView(mode, { kind: "move", sql: entrySql });
+  if (entrySql === undefined) searchBarRef.value?.offerSqlBack?.(stored);
   if (view === "service-graph" || view === "services-catalog") return;
   // SQL that stayed on through a graph or catalog view runs again only if it ran here unedited.
   const edited = searchObj.meta.sqlMode && tracesEditorIsStaged(searchObj);
@@ -2550,9 +2696,22 @@ const onOpenStatementInSpans = () => {
     : typed;
   statementInTraces.value = false;
   subqueryInTraces.value = false;
+  const stored = storedSqlOffscreen();
   normalizeTracesView("spans", { kind: "sql", text });
+  searchBarRef.value?.offerSqlBack?.(stored);
   showViewResults(false);
 };
+
+// Taken before the move clears them, so the Undo can give the sidebar its own conditions back.
+const storedSqlOffscreen = () =>
+  searchObj.meta.sqlMode
+    ? null
+    : {
+        sql: sqlTexts.sql,
+        conditions: { ...searchObj.data.stream.sqlFieldConditions },
+        prefill: sqlTexts.prefill,
+        scopeBeforePrefill: sqlTexts.scopeBeforePrefill,
+      };
 
 // Like the view switch, a new scope runs at once and starts from page 1.
 const onScopeChange = (scope: TracesScope) => {
@@ -2560,6 +2719,36 @@ const onScopeChange = (scope: TracesScope) => {
   pendingUrlPage = null;
   searchObj.data.resultGrid.currentPage = 0;
   getQueryData();
+};
+
+// From Service Graph or the catalog the Spans search runs first; its dashboard opens Drill down once it mounts.
+const onDrillDownTab = () => {
+  const mode = searchObj.meta.searchMode;
+  if (mode === "spans" || mode === "traces") {
+    searchResultRef.value?.openDrillDown();
+    return;
+  }
+  drillDownPending.value = true;
+  onSearchModeChange("spans", undefined, { openDrillDown: true });
+};
+
+// Show spans lists the compared slice in the Spans view, so it runs even with auto-run off.
+const onDrillDownShowSpans = (text: string) => {
+  searchObj.data.editorValue = text;
+  searchBarRef.value?.setEditorValue?.(text);
+  onAssistantSetCleared("query");
+  if (searchObj.meta.searchMode === "spans") searchData();
+  else onSearchModeChange("spans");
+};
+
+// Group by lives in the Spans view; moving there runs the grouped search.
+const onDrillDownGroupBy = (field: string) => {
+  if (searchObj.meta.searchMode === "spans") {
+    onGroupByChange(field);
+    return;
+  }
+  searchObj.meta.groupBy = field;
+  onSearchModeChange("spans");
 };
 
 // Like the scope, a new Group by runs at once; None returns to the span list.
@@ -2608,7 +2797,7 @@ watch(
       return;
     }
     if (tab !== mode) {
-      const query = { ...router.currentRoute.value.query };
+      const query = withoutClosedDrillDown({ ...router.currentRoute.value.query });
       delete query.search_mode;
       query.tab = mode;
       router.replace({
@@ -2857,7 +3046,8 @@ const loadSelectedStreamFields = async () => {
   refreshOpenFieldValues();
 };
 
-const onChangeStream = async () => {
+// `run` searches even with auto-run off, for a picker whose view shows nothing until a search lands.
+const onChangeStream = async (run = false) => {
   // SQL kept for Spans read the old stream; SQL on screen stays the user's to edit.
   if (!searchObj.meta.sqlMode) clearSqlText();
   await loadSelectedStreamFields();
@@ -2867,7 +3057,7 @@ const onChangeStream = async () => {
     searchObj.data.groupsRequest = null;
   }
   if (searchObj.meta.sqlMode) return;
-  if (!isAutoRunOff()) runQueryFn();
+  if (run || !isAutoRunOff()) runQueryFn();
 };
 
 // Typed SQL names its stream in FROM; the sidebar follows it, and the SQL waits for Run.
@@ -3046,9 +3236,9 @@ const onRecentRestore = (entry: QueryHistoryEntry, when: RestoreTime, run: boole
   );
 };
 
-const streamChangeDialog = ref({ show: false, pendingStream: "" });
+const streamChangeDialog = ref({ show: false, pendingStream: "", run: false });
 
-const applyStreamChange = async (newStream: string) => {
+const applyStreamChange = async (newStream: string, run = false) => {
   onAssistantSetCleared("stream");
   searchObj.data.stream.selectedStream = {
     label: newStream,
@@ -3070,7 +3260,7 @@ const applyStreamChange = async (newStream: string) => {
     delete query.columns;
     router.push({ query });
   }
-  await onChangeStream();
+  await onChangeStream(run);
 };
 
 watch(
@@ -3084,8 +3274,14 @@ watch(
     if (!searchObj.data.stream.streamLists.some((s: any) => s.value === stream)) return;
     const org = store.state.selectedOrganization.identifier;
     searchObj.data.stream.selectedStream = { label: stream, value: stream };
-    const query = router.currentRoute.value.query.query;
-    searchObj.data.editorValue = typeof query === "string" ? b64DecodeUnicode(query) || "" : "";
+    const { query, sql_mode } = router.currentRoute.value.query;
+    const text = typeof query === "string" ? b64DecodeUnicode(query) || "" : "";
+    // A link names its own mode; SQL left on over an empty editor would run nothing.
+    normalizeTracesView(searchObj.meta.searchMode, {
+      kind: "open",
+      text,
+      sqlMode: sql_mode === "true",
+    });
     await extractFields();
     if (
       !pageActive.value ||
@@ -3110,13 +3306,16 @@ watch(
 // The sidebar's own picker switches at once, as the old index list did; only links from other tabs ask first.
 const onSidebarStreamChange = (newStream: string) => applyStreamChange(newStream);
 
-const onChildStreamChangeRequest = (newStream: string) => {
+const onChildStreamChangeRequest = (newStream: string, run = false) => {
   if (searchObj.data.editorValue?.trim()) {
-    streamChangeDialog.value = { show: true, pendingStream: newStream };
+    streamChangeDialog.value = { show: true, pendingStream: newStream, run };
   } else {
-    applyStreamChange(newStream);
+    applyStreamChange(newStream, run);
   }
 };
+
+// Drill down analyses the last search, so its stream pick always runs one.
+const onDrillDownStreamChange = (newStream: string) => onChildStreamChangeRequest(newStream, true);
 
 const showFields = computed(() => {
   return searchObj.meta.showFields;
@@ -3274,7 +3473,7 @@ watch(
     ) {
       return;
     }
-    const query = { ...router.currentRoute.value.query };
+    const query = withoutClosedDrillDown({ ...router.currentRoute.value.query });
     delete query.search_mode;
     query.tab = mode;
     router.replace({ query });

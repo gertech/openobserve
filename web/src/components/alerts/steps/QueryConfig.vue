@@ -162,7 +162,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                             width="xs"
                             data-test="alert-trigger-threshold-input"
                             @blur="restoreDefaultThreshold"
-                            min="1"
                             @update:model-value="onTriggerThresholdChange($event)"
                           >
                             <template #error />
@@ -412,7 +411,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         name="trigger_condition.threshold"
                         type="number"
                         width="xs"
-                        min="1"
                         @update:model-value="onTriggerThresholdChange($event)"
                         @blur="restoreDefaultThreshold"
                       >
@@ -777,7 +775,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         name="trigger_condition.threshold"
                         type="number"
                         width="xs"
-                        min="1"
                         @update:model-value="onTriggerThresholdChange($event)"
                         @blur="restoreDefaultThreshold"
                       >
@@ -848,6 +845,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                       :searchable="false"
                       @update:model-value="onFrequencyUnitChange"
                     />
+                    <template v-if="checkEveryLookBackNote">
+                      <OIcon
+                        name="info"
+                        size="sm"
+                        class="text-text-secondary cursor-pointer"
+                        :label="checkEveryLookBackNote"
+                        data-test="alert-check-every-lookback-note"
+                      />
+                      <OTooltip :content="checkEveryLookBackNote" side="right" />
+                    </template>
 
                     <!-- Timezone (only for cron, inline) -->
                     <template v-if="frequencyMode === 'cron'">
@@ -1062,7 +1069,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                       v-model="showVrl"
                       :aria-label="t('alerts.queryConfig.showVrlEditor')"
                     >
-                      <OTooltip :content="t('alerts.queryConfig.showVrlEditor')" />
+                      <template #tooltip>
+                        <OTooltip :content="t('alerts.queryConfig.showVrlEditor')" />
+                      </template>
                     </OSwitch>
                     <OToggleGroup
                       v-if="localTab === 'promql'"
@@ -1182,7 +1191,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         v-model="showVrl"
                         :aria-label="t('alerts.queryConfig.hideVrlEditor')"
                       >
-                        <OTooltip :content="t('alerts.queryConfig.hideVrlEditor')" />
+                        <template #tooltip>
+                          <OTooltip :content="t('alerts.queryConfig.hideVrlEditor')" />
+                        </template>
                       </OSwitch>
                     </div>
                   </div>
@@ -1299,6 +1310,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                       :searchable="false"
                       @update:model-value="onFrequencyUnitChange"
                     />
+                    <template v-if="checkEveryLookBackNote">
+                      <OIcon
+                        name="info"
+                        size="sm"
+                        class="text-text-secondary cursor-pointer"
+                        :label="checkEveryLookBackNote"
+                        data-test="alert-check-every-lookback-note"
+                      />
+                      <OTooltip :content="checkEveryLookBackNote" side="right" />
+                    </template>
                     <template v-if="frequencyMode === 'cron'">
                       <span class="inline-block max-w-37.5 min-w-37.5">
                         <OFormSelect
@@ -1383,7 +1404,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         type="number"
                         width="xs"
                         data-test="alert-trigger-threshold-input"
-                        min="1"
                         @update:model-value="onTriggerThresholdChange($event)"
                         @blur="restoreDefaultThreshold"
                       >
@@ -1744,7 +1764,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         name="trigger_condition.threshold"
                         type="number"
                         width="xs"
-                        min="1"
                         @update:model-value="onTriggerThresholdChange($event)"
                         @blur="restoreDefaultThreshold"
                       >
@@ -2915,6 +2934,19 @@ export default defineComponent({
 
     const frequencyMode = ref<"minutes" | "hours" | "cron">(initialFrequencyMode);
 
+    // AlertSettings records what the look back window put here; the note goes once the value changes.
+    // It names the shown value, which is in hours when the unit is hours.
+    const checkEveryLookBackNote = computed(() => {
+      const matched = fv("_ui.matchedLookBack")?.frequency;
+      const follows =
+        frequencyMode.value !== "cron" &&
+        matched !== undefined &&
+        Number(fv("trigger_condition.frequency")) === matched;
+      return follows
+        ? t("alerts.alertSettings.matchesLookBack", { value: checkEveryFrequency.value })
+        : "";
+    });
+
     // Seed the DISPLAY from the stored minutes at setup. The sync watcher below
     // is `immediate: false`, so loading a saved alert (frequency: 120) would
     // otherwise leave the input showing the default until trigger_condition next
@@ -3949,6 +3981,7 @@ export default defineComponent({
       removePromqlWarning,
       promqlValueError,
       checkEveryError,
+      checkEveryLookBackNote,
       havingValueError,
       filteredTimezones,
       timezoneSelectOptions,

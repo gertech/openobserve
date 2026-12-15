@@ -16,6 +16,7 @@
 import { generateTraceContext } from "@/utils/zincutils";
 import { patchLargeNumbersInJson } from "@/utils/nsFieldsPatch";
 import http from "./http";
+import { hasQueryManager } from "@/utils/queryManager";
 import analytics from "./product_analytics";
 import type {
   OrgTraceTimeRangeResponse,
@@ -73,7 +74,6 @@ const search = {
       signal?: AbortSignal;
     },
     search_type: string = "ui",
-    is_multi_stream_search: boolean = false,
     useCache?: boolean,
   ) => {
     if (!traceparent) traceparent = generateTraceContext()?.traceparent;
@@ -91,7 +91,6 @@ const search = {
     if (tab_id) url += `&tab_id=${tab_id}`;
     if (tab_name) url += `&tab_name=${encodeURIComponent(tab_name)}`;
     if (is_ui_histogram) url += `&is_ui_histogram=${is_ui_histogram}`;
-    if (is_multi_stream_search) url += `&is_multi_stream_search=${is_multi_stream_search}`;
     if (validate) url += `&validate=${validate}`;
     if (security_scope) url += `&security_scope=true`;
     // Built once and reused by every post() branch below, so the signal reaches the
@@ -182,7 +181,6 @@ const search = {
     stream_type,
     regions,
     clusters,
-    is_multistream,
     traceparent,
     body,
     signal,
@@ -196,18 +194,11 @@ const search = {
     stream_type: string;
     regions: string;
     clusters: string;
-    is_multistream: boolean;
     traceparent: string;
     body: any;
     signal?: AbortSignal;
   }) => {
-    // let url = `/api/${org_identifier}/${index}/_around?key=${key}&size=${size}&sql=${query_context}&type=${stream_type}`;
-    let url: string = "";
-    if (is_multistream) {
-      url = `/api/${org_identifier}/${index}/_around_multi?key=${key}&size=${size}&sql=${query_context}&type=${stream_type}`;
-    } else {
-      url = `/api/${org_identifier}/${index}/_around?key=${key}&size=${size}&sql=${query_context}&type=${stream_type}`;
-    }
+    let url = `/api/${org_identifier}/${index}/_around?key=${key}&size=${size}&sql=${query_context}&type=${stream_type}`;
     if (query_fn.trim() != "") {
       url = url + `&query_fn=${query_fn}`;
     }
@@ -440,31 +431,6 @@ const search = {
     const url = `/api/${org_identifier}/${stream_name}/traces/${trace_id}/dag?start_time=${start_time}&end_time=${end_time}`;
     return http().get(url);
   },
-  partition: ({
-    org_identifier,
-    query,
-    page_type = "logs",
-    traceparent,
-    enable_align_histogram,
-  }: {
-    org_identifier: string;
-    query: any;
-    page_type: string;
-    traceparent: string;
-    enable_align_histogram: boolean;
-  }) => {
-    // const url = `/api/${org_identifier}/_search_partition?type=${page_type}`;
-
-    let url = `/api/${org_identifier}/_search_partition?type=${page_type}&enable_align_histogram=${enable_align_histogram}`;
-    if (typeof query.sql != "string") {
-      // this condition will be true for multi-stream search non-sql mode.
-      url = `/api/${org_identifier}/_search_partition_multi?type=${page_type}&enable_align_histogram=true`;
-    }
-
-    return http({
-      headers: { traceparent },
-    }).post(url, query);
-  },
   get_running_queries: (org_identifier: string) => {
     const url = `/api/${org_identifier}/query_manager/status`;
     return http().get(url);
@@ -478,6 +444,7 @@ const search = {
     org_identifier: string,
     queries: { trace_id: string; org_id: string }[],
   ) => {
+    if (!hasQueryManager()) return Promise.reject(new Error("Query manager is not available"));
     const url = `/api/${org_identifier}/query_manager/cancel`;
     return http().put(url, queries);
   },

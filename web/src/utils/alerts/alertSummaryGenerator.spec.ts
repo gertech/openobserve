@@ -140,6 +140,44 @@ describe("generateAlertSummary: where it sends", () => {
   });
 });
 
+describe("generateAlertSummary: an alert that opens an incident", () => {
+  const withIncident = (over: Record<string, unknown> = {}) => ({
+    ...forecastForm(),
+    creates_incident: true,
+    ...over,
+  });
+  const incidentSummary = (form: any, opensIncident: boolean) =>
+    generateAlertSummary(form, [], t, undefined, "", "", opensIncident);
+
+  it("names the incident where it would otherwise say no destination", () => {
+    const text = incidentSummary(withIncident(), true);
+    expect(text).toContain(t("alerts.summary.noDestinationOpensIncident"));
+    expect(text).toContain(t("alerts.summary.opensIncident"));
+    expect(text).toContain(t("alerts.summary.plainEnglish.incidentClause"));
+  });
+
+  it("names the incident title when one is set", () => {
+    const text = incidentSummary(
+      withIncident({ incident_title_template: "Disk full on {host}" }),
+      true,
+    );
+    expect(text).toContain("Disk full on {host}");
+  });
+
+  it("keeps naming the destinations it sends to", () => {
+    const text = incidentSummary(withIncident({ destinations: ["ops-slack"] }), true);
+    expect(text).toContain("ops-slack");
+    expect(text).toContain(t("alerts.summary.opensIncident"));
+  });
+
+  it("says nothing about an incident the org cannot open", () => {
+    const text = incidentSummary(withIncident(), false);
+    expect(text).toContain(t("alerts.summary.noDestination"));
+    expect(text).not.toContain(t("alerts.summary.opensIncident"));
+    expect(text).not.toContain(t("alerts.summary.plainEnglish.incidentClause"));
+  });
+});
+
 describe("generateAlertSummary: look-back period", () => {
   const withPeriod = (period: number | string) =>
     summary({
@@ -161,5 +199,28 @@ describe("generateAlertSummary: look-back period", () => {
     ["1", "the last minute"],
   ])("describes %s minutes as %s", (period, expected) => {
     expect(withPeriod(period)).toContain(expected);
+  });
+});
+
+describe("generateAlertSummary: query chip", () => {
+  const sqlAlert = (sql: string) =>
+    summary({
+      stream_name: "default",
+      stream_type: "logs",
+      is_real_time: "false",
+      query_condition: { type: "sql", sql },
+      trigger_condition: { period: 10, operator: ">=", threshold: 3, frequency: 10, silence: 10 },
+      destinations: [],
+    });
+
+  it("keeps the whole query for the CSS ellipsis and its title, escaped", () => {
+    const sql = `SELECT count(*) AS n FROM "default" WHERE msg = '<b>"x"</b>' AND ${"a".repeat(60)} = 1`;
+    const chip = sqlAlert(sql).match(/<span class="([^"]*)" data-focus-target="query"[^>]*>/)?.[0];
+    expect(chip).toContain("summary-clickable--query");
+    expect(chip).toContain(
+      'title="SELECT count(*) AS n FROM &quot;default&quot; WHERE msg = &#39;&lt;b&gt;&quot;x&quot;&lt;/b&gt;&#39;',
+    );
+    expect(sqlAlert(sql)).toContain(`${"a".repeat(60)} = 1</span>`);
+    expect(sqlAlert(sql)).not.toContain("<b>");
   });
 });

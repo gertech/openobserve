@@ -90,13 +90,15 @@ fn keeping() -> bool {
     KEEPING.try_with(|_| ()).is_ok()
 }
 
-/// Written in the transaction that writes the definition, so the two never disagree.
+/// Written in the transaction that writes the definition, so the two never disagree; a write
+/// lost to a racing request or a stale version records nothing.
 pub(super) async fn record_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     pipeline: &Pipeline,
     subject: Option<String>,
+    written: bool,
 ) -> Result<()> {
-    if keeping() {
+    if !written || keeping() {
         return Ok(());
     }
     sqlx::query(RECORD_SUBJECT)
@@ -112,8 +114,9 @@ pub(super) async fn record_postgres(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     pipeline: &Pipeline,
     subject: Option<String>,
+    written: bool,
 ) -> Result<()> {
-    if keeping() {
+    if !written || keeping() {
         return Ok(());
     }
     sqlx::query(RECORD_SUBJECT)

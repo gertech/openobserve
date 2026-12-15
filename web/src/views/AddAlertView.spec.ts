@@ -17,6 +17,8 @@ import {
   writeEditorDraft,
   type EditorDraftScope,
 } from "@/utils/drafts/editorDraftStore";
+import { clearAlertPrefill, writeAlertPrefill } from "@/utils/alerts/alertPrefillStorage";
+import { ALERT_PREFILL_VERSION, type AlertPrefill } from "@/ts/interfaces/alertPrefill";
 
 vi.mock("@/services/rbac", () => ({ default: { me: vi.fn() } }));
 
@@ -277,6 +279,83 @@ describe("AddAlertView.vue", () => {
     },
   );
 
+  describe("cancel from a prefilled form", () => {
+    const dashboardPath = "/dashboards/view?org_identifier=test-org&dashboard=d1&folder=f1&tab=t1";
+    const panelPrefill = (overrides: Partial<AlertPrefill> = {}): AlertPrefill => ({
+      version: ALERT_PREFILL_VERSION,
+      source: "panel",
+      sourceLabel: "CPU",
+      streamType: "logs",
+      streamName: "k8s_logs",
+      queryType: "sql",
+      sql: 'SELECT * FROM "k8s_logs"',
+      warnings: [],
+      returnTo: dashboardPath,
+      ...overrides,
+    });
+
+    const cancelAt = async (url: string) => {
+      vi.mocked(destinationService.list).mockResolvedValue({ data: [] } as unknown as Awaited<
+        ReturnType<typeof destinationService.list>
+      >);
+      router.addRoute({
+        path: "/alerts/add",
+        name: "addAlert",
+        component: { template: "<div />" },
+      });
+      router.addRoute({ path: "/dashboards/view", component: { template: "<div />" } });
+      await router.push(url);
+      const pushSpy = vi.spyOn(router, "push");
+      const wrapper = mount(AddAlertView, {
+        global: {
+          plugins: [store, router],
+          stubs: { AddAlert: { name: "AddAlert", template: '<div class="add-alert-stub"></div>' } },
+        },
+      });
+      await flushPromises();
+      wrapper.findComponent({ name: "AddAlert" }).vm.$emit("cancel:hideform");
+      await flushPromises();
+      return pushSpy;
+    };
+
+    const alertListPush = {
+      name: "alertList",
+      query: {
+        org_identifier: "test-org",
+        folder: "default",
+        tab: "all",
+        state: ALERT_LIST_ALL_STATES,
+      },
+    };
+
+    beforeEach(() => clearAlertPrefill());
+
+    it("returns to the dashboard the panel alert was started from", async () => {
+      writeAlertPrefill(panelPrefill());
+      const pushSpy = await cancelAt("/alerts/add?prefill=panel");
+      expect(pushSpy).toHaveBeenCalledWith(dashboardPath);
+      expect(pushSpy).not.toHaveBeenCalledWith(alertListPush);
+    });
+
+    it("opens the alert list when the prefill names no return path", async () => {
+      writeAlertPrefill(panelPrefill({ returnTo: undefined }));
+      const pushSpy = await cancelAt("/alerts/add?prefill=panel");
+      expect(pushSpy).toHaveBeenCalledWith(alertListPush);
+    });
+
+    it("ignores a stored return path when the URL carries no prefill", async () => {
+      writeAlertPrefill(panelPrefill());
+      const pushSpy = await cancelAt("/alerts/add");
+      expect(pushSpy).toHaveBeenCalledWith(alertListPush);
+    });
+
+    it("never follows a return path that leaves the app", async () => {
+      writeAlertPrefill(panelPrefill({ returnTo: "//evil.example/x" }));
+      const pushSpy = await cancelAt("/alerts/add?prefill=panel");
+      expect(pushSpy).toHaveBeenCalledWith(alertListPush);
+    });
+  });
+
   it("should refresh destinations when event is emitted", async () => {
     vi.mocked(destinationService.list).mockResolvedValue({
       data: [{ id: 1, name: "Destination 1" }],
@@ -506,6 +585,24 @@ describe("AddAlertView.vue", () => {
         expect(readEditorDraft(missingScope)).not.toBeNull();
         expect(toast).toHaveBeenCalledWith(expect.objectContaining({ variant: "error" }));
       });
+    });
+
+    // An edit link without ?folder= returns to the alert's folder; a composite names it `folderId`.
+    it.each([
+      ["scheduled", { name: "a", folder_id: "f-pay" }, "f-pay"],
+      ["composite", { name: "c", alert_type: "composite", folderId: "f-ops" }, "f-ops"],
+    ])("Cancel on a %s edit returns to the alert's own folder", async (_, alert, folder) => {
+      vi.mocked(destinationService.list).mockResolvedValue({ data: [{ id: 1 }] } as never);
+      vi.mocked(alertsService.get_by_alert_id).mockResolvedValue({ data: alert } as never);
+      const wrapper = await mountEditing();
+      const pushSpy = vi.spyOn(router, "push");
+
+      wrapper.findComponent(AddAlertStub).vm.$emit("cancel:hideform");
+      await flushPromises();
+
+      expect(pushSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "alertList", query: expect.objectContaining({ folder }) }),
+      );
     });
 
     it("stays put when the leave dialog's Save reports the save", async () => {

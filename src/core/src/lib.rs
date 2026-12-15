@@ -63,8 +63,6 @@ pub mod metrics;
 pub mod ofga;
 pub mod onboarding;
 pub mod org_cleanup;
-#[cfg(feature = "cloud")]
-pub mod org_usage;
 pub mod organization;
 pub mod overview;
 pub mod pipeline;
@@ -98,6 +96,7 @@ pub mod stream;
 pub mod stream_utils;
 pub mod synthetics;
 pub mod system_settings;
+pub mod telemetry_advisor;
 pub mod traces;
 #[cfg(feature = "cloud")]
 pub mod trial_quota;

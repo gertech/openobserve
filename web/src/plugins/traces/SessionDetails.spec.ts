@@ -123,9 +123,10 @@ vi.mock("./llmInsightsDashboard.utils", () => ({
 
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import SessionDetails from "./SessionDetails.vue";
+import config from "@/aws-exports";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -879,6 +880,21 @@ describe("SessionDetails — turn expand/collapse", () => {
     expect(wrapper.text()).toContain("Hi there");
   });
 
+  it("preserves placeholders and Markdown in the assistant turn detail", async () => {
+    mockFetchSessionSpans.mockResolvedValue([
+      makeSpan({
+        gen_ai_output_messages: JSON.stringify([
+          { role: "assistant", content: "**Email**: <PERSON_1>" },
+        ]),
+      }),
+    ]);
+    const wrapper = await mountComponent();
+    await expandTurn(wrapper);
+    const reply = wrapper.get(`${turnBodySelector()} .markdown-body`);
+    expect(reply.text()).toContain("<PERSON_1>");
+    expect(reply.get("strong").text()).toBe("Email");
+  });
+
   it("collapses turn body when header is clicked again", async () => {
     const wrapper = await mountComponent();
     const header = wrapper.find(turnHeaderSelector());
@@ -1080,5 +1096,66 @@ describe("SessionDetails — navigation", () => {
     expect(mockRouterPush).toHaveBeenCalled();
     const pushArg = mockRouterPush.mock.calls[0][0];
     expect(pushArg.name).toBe("aiSessions");
+  });
+});
+
+describe("SessionDetails — Evaluate lock by edition", () => {
+  const originalIsEnterprise = config.isEnterprise;
+  const evaluateStubs = { ...globalStubs, TraceAnnotateMenu: { template: "<div />" } };
+  // The license lock reads the injected store: the spec's vuex mock cannot reach its preloaded module.
+  const mountLocked = async () => {
+    const { createStore } = await vi.importActual<typeof import("vuex")>("vuex");
+    const lockedLicense = createStore({
+      state: { zoConfig: { features: { ai_observability: "locked" } } },
+    });
+    return mount(SessionDetails, { global: { stubs: evaluateStubs, plugins: [lockedLicense] } });
+  };
+
+  afterEach(() => {
+    (config as any).isEnterprise = originalIsEnterprise;
+  });
+
+  it("shows the locked Evaluate button on Enterprise when the license locks AI Observability", async () => {
+    (config as any).isEnterprise = "true";
+    const wrapper = await mountLocked();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="session-detail-evaluate-btn"]').exists()).toBe(true);
+  });
+
+  it("omits the locked Evaluate button on an OSS build whose backend reports the license locked", async () => {
+    (config as any).isEnterprise = "false";
+    const wrapper = await mountLocked();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="session-detail-evaluate-btn"]').exists()).toBe(false);
+  });
+});
+
+describe("SessionDetails — Annotate by edition", () => {
+  const originalIsEnterprise = config.isEnterprise;
+  const annotateStubs = {
+    ...globalStubs,
+    TraceAnnotateMenu: { template: "<div />" },
+  };
+
+  afterEach(() => {
+    (config as any).isEnterprise = originalIsEnterprise;
+  });
+
+  it("omits Annotate on OSS", async () => {
+    (config as any).isEnterprise = "false";
+    const wrapper = mount(SessionDetails, { global: { stubs: annotateStubs } });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="session-detail-annotate-btn"]').exists()).toBe(false);
+  });
+
+  it("offers Annotate on Enterprise", async () => {
+    (config as any).isEnterprise = "true";
+    const wrapper = mount(SessionDetails, { global: { stubs: annotateStubs } });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="session-detail-annotate-btn"]').exists()).toBe(true);
   });
 });

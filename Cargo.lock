@@ -760,6 +760,7 @@ version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07d6f157065c3461096d51aacde0c326fa49f3f6e0199e204c566842cdaa5299"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "futures-util",
@@ -770,7 +771,6 @@ dependencies = [
  "portable-atomic",
  "rand 0.8.7",
  "regex",
- "ring",
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-webpki",
@@ -2570,6 +2570,7 @@ dependencies = [
  "o2_dex",
  "o2_enterprise",
  "o2_openfga",
+ "openobserve-tls",
  "opentelemetry",
  "opentelemetry-proto",
  "parking_lot 0.12.5",
@@ -2739,11 +2740,11 @@ dependencies = [
  "rand 0.10.4",
  "regex",
  "reqwest 0.13.4",
+ "rustls",
  "ryu",
  "sea-orm",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "serde_with",
  "sha2 0.10.9",
  "sha256",
@@ -3117,9 +3118,9 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.11"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
 dependencies = [
  "cpubits",
  "ctutils",
@@ -3200,9 +3201,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
  "subtle",
@@ -3225,9 +3226,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -4578,9 +4579,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -4629,7 +4630,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "serde",
  "sha2 0.11.0",
@@ -6158,6 +6159,10 @@ dependencies = [
  "async-nats",
  "async-recursion",
  "async-trait",
+ "aws-config",
+ "aws-credential-types",
+ "aws-sdk-sts",
+ "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -6172,10 +6177,13 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http 1.5.0",
+ "http-body-util",
  "itertools 0.14.0",
+ "jsonwebtoken",
  "log",
  "object_store",
  "openobserve-rbac",
+ "openobserve-tls",
  "opentelemetry",
  "parking_lot 0.12.5",
  "parquet",
@@ -8206,6 +8214,7 @@ dependencies = [
  "openobserve-jobs",
  "openobserve-mcp",
  "openobserve-node",
+ "openobserve-tls",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-proto",
@@ -8270,6 +8279,7 @@ dependencies = [
  "utoipa-swagger-ui",
  "wal",
  "web",
+ "webpki-root-certs",
  "webpki-roots 1.0.11",
  "zip 9.1.3",
  "zstd 0.13.3",
@@ -8402,6 +8412,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.13.4",
+ "rustix 1.1.4",
  "sea-orm",
  "search",
  "search_service",
@@ -8500,6 +8511,7 @@ dependencies = [
  "openobserve-sourcemaps",
  "openobserve-synthetics",
  "opentelemetry",
+ "promql-parser",
  "promql-service",
  "proto",
  "regex",
@@ -8854,8 +8866,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "aws-config",
- "aws-credential-types",
  "bytes",
  "chrono",
  "config",
@@ -8927,7 +8937,6 @@ dependencies = [
  "urlencoding",
  "usage_reporting",
  "utoipa",
- "zeroize",
 ]
 
 [[package]]
@@ -8938,9 +8947,13 @@ dependencies = [
  "config",
  "itertools 0.14.0",
  "log",
+ "rcgen",
  "reqwest 0.13.4",
  "rustls",
  "rustls-native-certs",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
  "webpki-roots 1.0.11",
 ]
 
@@ -11535,12 +11548,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "ryu-js"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
-
-[[package]]
 name = "salsa20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11574,6 +11581,7 @@ dependencies = [
  "anyhow",
  "arrow-schema",
  "async-trait",
+ "audit",
  "common",
  "config",
  "dashmap",
@@ -11843,7 +11851,6 @@ dependencies = [
  "rand 0.10.4",
  "rayon",
  "regex",
- "regex-syntax",
  "schema",
  "serde",
  "serde_json",
@@ -11899,6 +11906,7 @@ dependencies = [
  "rand 0.10.4",
  "rayon",
  "search",
+ "serde",
  "serde_json",
  "sqlparser",
  "tokio",
@@ -12063,17 +12071,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "serde_json_canonicalizer"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87f7bb64f8c7e9f783fdfe883b5fe93a90bee1597c63705baa91842c5f698620"
-dependencies = [
- "ryu-js",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -12877,6 +12874,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow-schema",
+ "audit",
  "axum",
  "chrono",
  "common",
@@ -13661,6 +13659,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f591660438b3038dd04d16c938271c79e7e06260ad2ea2885a4861bfb238605d"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "futures-core",
@@ -13668,7 +13667,6 @@ dependencies = [
  "http 1.5.0",
  "httparse",
  "rand 0.8.7",
- "ring",
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",

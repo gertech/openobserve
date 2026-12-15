@@ -261,7 +261,7 @@ fn merge_trigger_rows(
     trigger_slots: &mut HashMap<String, TriggerSlot>,
     key: &str,
     labels: u64,
-    alert: &alert::Alert,
+    alert: &std::sync::Arc<alert::Alert>,
     rows: Vec<config::utils::json::Map<String, config::utils::json::Value>>,
 ) {
     match trigger_slots.get_mut(key) {
@@ -535,7 +535,7 @@ mod tests {
             &mut slots,
             "k",
             1,
-            &alert::Alert::default(),
+            &std::sync::Arc::new(alert::Alert::default()),
             vec![labelled_row("east")],
         );
         assert_eq!(triggers.len(), 1);
@@ -548,7 +548,7 @@ mod tests {
         // Every label set is its own series, and the reported bug loses all but the first.
         let mut triggers: TriggerAlertData = Vec::new();
         let mut slots = HashMap::new();
-        let alert = alert::Alert::default();
+        let alert = std::sync::Arc::new(alert::Alert::default());
         for (labels, name) in [(1u64, "east"), (2, "west"), (3, "north")] {
             merge_trigger_rows(
                 &mut triggers,
@@ -573,7 +573,7 @@ mod tests {
         // One series repeats its labels per sample, which must not add a row each time.
         let mut triggers: TriggerAlertData = Vec::new();
         let mut slots = HashMap::new();
-        let alert = alert::Alert::default();
+        let alert = std::sync::Arc::new(alert::Alert::default());
         for value in ["t1", "t2", "t3"] {
             merge_trigger_rows(
                 &mut triggers,
@@ -597,7 +597,7 @@ mod tests {
             &mut slots,
             "a",
             1,
-            &alert::Alert::default(),
+            &std::sync::Arc::new(alert::Alert::default()),
             vec![labelled_row("x")],
         );
         merge_trigger_rows(
@@ -605,7 +605,7 @@ mod tests {
             &mut slots,
             "b",
             1,
-            &alert::Alert::default(),
+            &std::sync::Arc::new(alert::Alert::default()),
             vec![labelled_row("y")],
         );
         assert_eq!(triggers.len(), 2);
@@ -617,7 +617,7 @@ mod tests {
     fn merge_trigger_rows_stops_at_the_label_limit() {
         let mut triggers: TriggerAlertData = Vec::new();
         let mut slots = HashMap::new();
-        let alert = alert::Alert::default();
+        let alert = std::sync::Arc::new(alert::Alert::default());
         for i in 0..(TRIGGER_LABEL_LIMIT + 25) {
             merge_trigger_rows(
                 &mut triggers,
@@ -635,7 +635,7 @@ mod tests {
     fn trigger_wants_labels_gates_on_seen_and_capacity() {
         let mut triggers: TriggerAlertData = Vec::new();
         let mut slots = HashMap::new();
-        let alert = alert::Alert::default();
+        let alert = std::sync::Arc::new(alert::Alert::default());
         assert!(
             trigger_wants_labels(&slots, "k", 1),
             "an alert with nothing yet takes any label set"

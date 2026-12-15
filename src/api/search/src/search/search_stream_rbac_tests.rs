@@ -37,7 +37,7 @@ async fn values(stream: &str) -> StatusCode {
         .header("user_id", VIEWER)
         .body(Body::from(body.to_string()))
         .unwrap();
-    let app = Router::new().route("/{org_id}/_values_stream", post(super::values_http2_stream));
+    let app = Router::new().route("/{org_id}/_values_stream", post(super::values_stream));
     infra::rbac::caller::scope(
         infra::rbac::caller::Caller::User(VIEWER.into()),
         app.oneshot(request),
