@@ -4800,7 +4800,8 @@ mod tests {
         );
         assert!(
             !o2_enterprise::enterprise::service_identity::registry::pending_orgs()
-                .contains(&org.to_string())
+                .iter()
+                .any(|o| o == org)
         );
         assert!(drained(org).is_empty());
     }
