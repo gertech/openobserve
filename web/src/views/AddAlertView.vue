@@ -45,8 +45,7 @@ import { queryClient } from "@/composables/query/queryClient";
 import { defineComponent, ref, watch, onBeforeMount, onBeforeUnmount } from "vue";
 import { useStore } from "vuex";
 import { useRouter, useRoute } from "vue-router";
-import config from "@/aws-exports";
-import { readMembership } from "@/composables/useDashboardRbac";
+import { useDeliveryConfigAccess } from "@/composables/useDeliveryConfigAccess";
 import AddAlert from "@/components/alerts/AddAlert.vue";
 import AlertFormSkeleton from "@/components/alerts/AlertFormSkeleton.vue";
 import { useDelayedFlag } from "@/composables/shared/useDelayedFlag";
@@ -162,31 +161,16 @@ export default defineComponent({
       }
     };
 
-    let deliveryAccess: { org: string; allowed: Promise<boolean> } | undefined;
-    const canReadDeliveryConfig = (org: string) => {
-      if (config.isEnterprise === "true" || config.isCloud === "true") return Promise.resolve(true);
-      if (deliveryAccess?.org !== org) {
-        deliveryAccess = {
-          org,
-          allowed: readMembership(org).then(
-            (member) => member?.enabled !== true || member.can_manage === true,
-          ),
-        };
-      }
-      return deliveryAccess.allowed;
-    };
+    const deliveryConfig = useDeliveryConfigAccess([destinations, templates], () => {
+      void Promise.all([getDestinations(), getTemplates()]);
+    });
 
     const getDestinations = async () => {
-      const org = store.state.selectedOrganization.identifier;
-      if (!(await canReadDeliveryConfig(org))) {
-        if (org === store.state.selectedOrganization.identifier && isViewActive)
-          destinations.value = [];
-        return;
-      }
       try {
-        const result = await queryClient.fetchQuery(destinationsQuery(org, "alert"));
-        if (org === store.state.selectedOrganization.identifier && isViewActive)
-          destinations.value = result as any;
+        destinations.value = (await deliveryConfig.fetch(
+          destinationsQuery(store.state.selectedOrganization.identifier, "alert"),
+          destinations,
+        )) as any;
       } catch (error) {
         toast({
           variant: "error",
@@ -206,13 +190,7 @@ export default defineComponent({
 
     // The mount read stays cache-first; only the form's refresh button forces a server read.
     const getTemplates = async (force = false) => {
-      const org = store.state.selectedOrganization.identifier;
-      if (!(await canReadDeliveryConfig(org))) {
-        if (org === store.state.selectedOrganization.identifier && isViewActive)
-          templates.value = [];
-        return;
-      }
-      const options = templatesQuery(org);
+      const options = templatesQuery(store.state.selectedOrganization.identifier);
       try {
         if (force) {
           await queryClient.invalidateQueries({
@@ -221,9 +199,7 @@ export default defineComponent({
             refetchType: "none",
           });
         }
-        const result = await queryClient.fetchQuery(options);
-        if (org === store.state.selectedOrganization.identifier && isViewActive)
-          templates.value = result;
+        templates.value = await deliveryConfig.fetch(options, templates);
       } catch (error: unknown) {
         if ((error as { response?: { status?: number } })?.response?.status === 403) return;
         toast({
@@ -288,17 +264,6 @@ export default defineComponent({
           "default",
       );
     };
-
-    watch(
-      () => store.state.selectedOrganization.identifier,
-      () => {
-        deliveryAccess = undefined;
-        destinations.value = [];
-        templates.value = [];
-        void Promise.all([getDestinations(), getTemplates()]);
-      },
-      { flush: "sync" },
-    );
 
     // A prefill picked from this form's own starter stays on this route, so the form is remade, after its leave question.
     const formKey = ref(0);
