@@ -33,7 +33,7 @@ pub mod sqlite;
 pub(crate) const LIST_REFS: &str = "SELECT id, org, name, enabled, kind FROM pipeline;";
 pub(crate) const GET_REF: &str = "SELECT id, org, name, enabled, kind FROM pipeline WHERE id = $1;";
 
-static CLIENT: Lazy<Box<dyn PipelineTable>> = Lazy::new(connect);
+static CLIENT: Lazy<Box<dyn PipelineTable>> = Lazy::new(|| execution::recorded(connect()));
 
 pub fn connect() -> Box<dyn PipelineTable> {
     match config::get_config().common.meta_store.as_str().into() {
@@ -158,7 +158,7 @@ pub async fn init() -> Result<()> {
 /// Creates a pipeline entry in the table
 #[inline]
 pub async fn put(pipeline: &Pipeline) -> Result<()> {
-    if execution::stored(pipeline).await? {
+    if get_by_id(&pipeline.id).await.is_ok() {
         CLIENT.update(pipeline, None).await.map(|_| ())
     } else if CLIENT.put(pipeline).await? {
         Ok(())

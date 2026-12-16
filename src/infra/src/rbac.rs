@@ -27,7 +27,7 @@ use anyhow::{Context, Result, ensure};
 pub use cache::used_bytes as policy_cache_used_bytes;
 pub use destinations::{
     DestinationApprovalRequest, authorize_alert_destinations, authorized_alert_destination,
-    authorized_alert_destination_with_template, available_alert_destinations,
+    authorized_alert_destination_with_template, available_alert_destinations, destination_name,
     replace_destination_approvals, validate_report_renderer,
 };
 pub use folders::{authorize_folder_move, visible_folders};

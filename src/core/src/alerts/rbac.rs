@@ -243,7 +243,6 @@ pub async fn resolve_destination(
 /// Fails unless the destination approved for the snapshot is still the one about to be sent to.
 pub async fn recheck_dispatch(
     alert: &Alert,
-    destination_name: &str,
     destination_id: &str,
     dest_type: &DestinationType,
     template: &Template,
@@ -252,8 +251,10 @@ pub async fn recheck_dispatch(
         return Ok(());
     }
     let sources = authorize_execution(alert).await?;
-    let (current, current_template) =
-        approved_destination(alert, &sources, destination_name).await?;
+    let name = infra::rbac::destination_name(&alert.org_id, destination_id)
+        .await?
+        .ok_or(AlertError::PermissionDenied)?;
+    let (current, current_template) = approved_destination(alert, &sources, &name).await?;
     let Module::Alert {
         destination_type, ..
     } = current.module

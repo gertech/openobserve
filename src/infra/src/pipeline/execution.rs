@@ -15,18 +15,31 @@
 
 use std::collections::HashSet;
 
-use config::meta::pipeline::Pipeline;
+use async_trait::async_trait;
+use config::meta::{pipeline::Pipeline, stream::StreamParams};
 use sea_orm::{ConnectionTrait, Statement, Value};
 use sqlx::{FromRow, Row};
 
+use super::{Decoded, DecodedPipelines, PipelineRef, PipelineTable};
 use crate::errors::Result;
 
 tokio::task_local! {
     static KEEPING: ();
 }
 
-const RECORD_SUBJECT: &str =
-    "UPDATE pipeline SET execution_subject = $1 WHERE id = $2 AND org = $3";
+/// The fork's identity table; a row counts only while its hash matches the stored definition.
+const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS rbac_pipeline_execution (
+    org VARCHAR(256) NOT NULL,
+    pipeline_id VARCHAR(256) NOT NULL,
+    definition_hash VARCHAR(64) NOT NULL,
+    subject VARCHAR(256),
+    PRIMARY KEY (org, pipeline_id)
+)";
+
+const RECORD: &str = "INSERT INTO rbac_pipeline_execution (org, pipeline_id, definition_hash, subject) VALUES ($1, $2, $3, $4)
+ON CONFLICT (org, pipeline_id) DO UPDATE SET definition_hash = excluded.definition_hash, subject = excluded.subject";
+
+const WITH_EXECUTION: &str = "SELECT p.*, e.definition_hash AS execution_hash, e.subject AS execution_subject FROM pipeline p LEFT JOIN rbac_pipeline_execution e ON e.org = p.org AND e.pipeline_id = p.id";
 
 /// Names bound in one `IN` list, well under SQLite's 32766 and PostgreSQL's 65535 parameters.
 const NAMES_PER_QUERY: usize = 1000;
@@ -37,40 +50,109 @@ pub struct PipelineExecution {
     pub subject: Option<String>,
 }
 
+/// Upstream's pipeline store, recording who each written definition runs as.
+struct Recorded(Box<dyn PipelineTable>);
+
+#[async_trait]
+impl PipelineTable for Recorded {
+    async fn create_table(&self) -> Result<()> {
+        self.0.create_table().await?;
+        let db = crate::db::get_orm_client_ddl().await;
+        db.execute_unprepared(CREATE_TABLE).await?;
+        Ok(())
+    }
+
+    async fn create_table_index(&self) -> Result<()> {
+        self.0.create_table_index().await
+    }
+
+    async fn drop_table(&self) -> Result<()> {
+        self.0.drop_table().await?;
+        let db = crate::db::get_orm_client_ddl().await;
+        db.execute_unprepared("DROP TABLE IF EXISTS rbac_pipeline_execution")
+            .await?;
+        Ok(())
+    }
+
+    async fn put(&self, pipeline: &Pipeline) -> Result<bool> {
+        let subject = recorded_subject().await;
+        let inserted = self.0.put(pipeline).await?;
+        record(pipeline, subject, inserted).await?;
+        Ok(inserted)
+    }
+
+    async fn update(&self, pipeline: &Pipeline, expected_version: Option<i32>) -> Result<bool> {
+        let subject = recorded_subject().await;
+        let updated = self.0.update(pipeline, expected_version).await?;
+        record(pipeline, subject, updated).await?;
+        Ok(updated)
+    }
+
+    async fn get_by_stream(&self, stream_params: &StreamParams) -> Result<Vec<Pipeline>> {
+        self.0.get_by_stream(stream_params).await
+    }
+
+    async fn get_by_id(&self, pipeline_id: &str) -> Result<Decoded> {
+        self.0.get_by_id(pipeline_id).await
+    }
+
+    async fn get_with_same_source_stream(&self, pipeline: &Pipeline) -> Result<Vec<Pipeline>> {
+        self.0.get_with_same_source_stream(pipeline).await
+    }
+
+    async fn list(&self) -> Result<DecodedPipelines> {
+        self.0.list().await
+    }
+
+    async fn list_by_org(&self, org: &str) -> Result<DecodedPipelines> {
+        self.0.list_by_org(org).await
+    }
+
+    async fn delete_by_org(&self, org: &str) -> Result<Vec<String>> {
+        let deleted = self.0.delete_by_org(org).await?;
+        execute(
+            "DELETE FROM rbac_pipeline_execution WHERE org = $1",
+            vec![org.into()],
+        )
+        .await?;
+        Ok(deleted)
+    }
+
+    async fn list_streams_with_pipeline(&self, org: &str) -> Result<Vec<Pipeline>> {
+        self.0.list_streams_with_pipeline(org).await
+    }
+
+    async fn delete(&self, pipeline_id: &str) -> Result<Pipeline> {
+        let deleted = self.0.delete(pipeline_id).await?;
+        let sql = "DELETE FROM rbac_pipeline_execution WHERE org = $1 AND pipeline_id = $2";
+        execute(sql, vec![deleted.org.as_str().into(), pipeline_id.into()]).await?;
+        Ok(deleted)
+    }
+
+    async fn list_refs(&self) -> Result<Vec<PipelineRef>> {
+        self.0.list_refs().await
+    }
+
+    async fn get_ref(&self, pipeline_id: &str) -> Result<Option<PipelineRef>> {
+        self.0.get_ref(pipeline_id).await
+    }
+}
+
+/// Wraps upstream's store so every written definition records the identity it runs as.
+pub(super) fn recorded(inner: Box<dyn PipelineTable>) -> Box<dyn PipelineTable> {
+    Box::new(Recorded(inner))
+}
+
 pub async fn for_stream(org: &str, stream: &str) -> Result<Vec<PipelineExecution>> {
-    let sql = "SELECT * FROM pipeline WHERE (org = $1 OR stream_org = $1) AND enabled = true AND source_type = 'realtime' AND stream_name = $2 AND stream_type = 'logs'";
-    load(sql, org, stream).await
+    let sql = format!(
+        "{WITH_EXECUTION} WHERE (p.org = $1 OR p.stream_org = $1) AND p.enabled = true AND p.source_type = 'realtime' AND p.stream_name = $2 AND p.stream_type = 'logs'"
+    );
+    load(&sql, org, stream).await
 }
 
 pub async fn by_id(org: &str, id: &str) -> Result<Option<PipelineExecution>> {
-    Ok(
-        load("SELECT * FROM pipeline WHERE org = $1 AND id = $2", org, id)
-            .await?
-            .pop(),
-    )
-}
-
-/// Whether the primary store holds the pipeline, so a lagging replica cannot make
-/// [`super::put`] pair a new subject with an old definition.
-pub async fn stored(pipeline: &Pipeline) -> Result<bool> {
-    let sql = "SELECT COUNT(*) FROM pipeline WHERE org = $1 AND id = $2";
-    let count: i64 = if matches!(
-        config::meta::meta_store::MetaStore::from(config::get_config().common.meta_store.as_str()),
-        config::meta::meta_store::MetaStore::PostgreSQL
-    ) {
-        sqlx::query_scalar(sql)
-            .bind(&pipeline.org)
-            .bind(&pipeline.id)
-            .fetch_one(&crate::db::postgres::CLIENT_RW.clone())
-            .await?
-    } else {
-        sqlx::query_scalar(sql)
-            .bind(&pipeline.org)
-            .bind(&pipeline.id)
-            .fetch_one(&crate::db::sqlite::CLIENT_RW.clone())
-            .await?
-    };
-    Ok(count > 0)
+    let sql = format!("{WITH_EXECUTION} WHERE p.org = $1 AND p.id = $2");
+    Ok(load(&sql, org, id).await?.pop())
 }
 
 /// The identity a pipeline written now runs as: the saving request's caller, else none.
@@ -81,7 +163,7 @@ pub async fn recorded_subject() -> Option<String> {
     crate::rbac::caller::current_subject().await.ok()
 }
 
-/// Runs `fut` so its pipeline writes keep the recorded identity, a column any write replaces.
+/// Runs `fut` so its pipeline writes keep the recorded identity.
 pub async fn keeping_subject<F: Future>(fut: F) -> F::Output {
     KEEPING.scope((), fut).await
 }
@@ -90,41 +172,37 @@ fn keeping() -> bool {
     KEEPING.try_with(|_| ()).is_ok()
 }
 
-/// Written in the transaction that writes the definition, so the two never disagree; a write
-/// lost to a racing request or a stale version records nothing.
-pub(super) async fn record_sqlite(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    pipeline: &Pipeline,
-    subject: Option<String>,
-    written: bool,
-) -> Result<()> {
-    if !written || keeping() {
-        return Ok(());
-    }
-    sqlx::query(RECORD_SUBJECT)
-        .bind(subject)
-        .bind(&pipeline.id)
-        .bind(&pipeline.org)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+/// Hashes what a pipeline does, so enabling it keeps its identity while any edit, or a lost race
+/// between two saves, leaves the identity unmatched and the pipeline without one.
+fn definition_hash(pipeline: &Pipeline) -> Result<String> {
+    let definition = (
+        &pipeline.source,
+        &pipeline.kind,
+        &pipeline.nodes,
+        &pipeline.edges,
+    );
+    Ok(crate::idempotency::canonical_sha256(&serde_json::to_value(
+        definition,
+    )?))
 }
 
-pub(super) async fn record_postgres(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    pipeline: &Pipeline,
-    subject: Option<String>,
-    written: bool,
-) -> Result<()> {
+async fn record(pipeline: &Pipeline, subject: Option<String>, written: bool) -> Result<()> {
     if !written || keeping() {
         return Ok(());
     }
-    sqlx::query(RECORD_SUBJECT)
-        .bind(subject)
-        .bind(&pipeline.id)
-        .bind(&pipeline.org)
-        .execute(&mut **tx)
-        .await?;
+    let values = vec![
+        pipeline.org.as_str().into(),
+        pipeline.id.as_str().into(),
+        definition_hash(pipeline)?.into(),
+        subject.into(),
+    ];
+    execute(RECORD, values).await
+}
+
+async fn execute(sql: &str, values: Vec<Value>) -> Result<()> {
+    let db = crate::db::get_orm_client_rw().await;
+    let statement = Statement::from_sql_and_values(db.get_database_backend(), sql, values);
+    db.execute(statement).await?;
     Ok(())
 }
 
@@ -192,7 +270,7 @@ async fn owned_by_on<C: ConnectionTrait>(
     org: &str,
     subject: &str,
 ) -> Result<Vec<String>> {
-    let sql = "SELECT name FROM pipeline WHERE org = $1 AND execution_subject = $2 AND enabled = true AND source_type = 'realtime' ORDER BY name";
+    let sql = "SELECT p.name FROM pipeline p JOIN rbac_pipeline_execution e ON e.org = p.org AND e.pipeline_id = p.id WHERE p.org = $1 AND e.subject = $2 AND p.enabled = true AND p.source_type = 'realtime' ORDER BY p.name";
     let rows = client
         .query_all(Statement::from_sql_and_values(
             client.get_database_backend(),
@@ -217,10 +295,11 @@ async fn load(sql: &str, org: &str, key: &str) -> Result<Vec<PipelineExecution>>
             .await?;
         rows.iter()
             .map(|row| {
-                Ok(PipelineExecution {
-                    pipeline: Pipeline::from_row(row)?,
-                    subject: row.try_get("execution_subject")?,
-                })
+                paired(
+                    Pipeline::from_row(row)?,
+                    row.try_get("execution_hash")?,
+                    row.try_get("execution_subject")?,
+                )
             })
             .collect()
     } else {
@@ -231,13 +310,26 @@ async fn load(sql: &str, org: &str, key: &str) -> Result<Vec<PipelineExecution>>
             .await?;
         rows.iter()
             .map(|row| {
-                Ok(PipelineExecution {
-                    pipeline: Pipeline::from_row(row)?,
-                    subject: row.try_get("execution_subject")?,
-                })
+                paired(
+                    Pipeline::from_row(row)?,
+                    row.try_get("execution_hash")?,
+                    row.try_get("execution_subject")?,
+                )
             })
             .collect()
     }
+}
+
+fn paired(
+    pipeline: Pipeline,
+    hash: Option<String>,
+    subject: Option<String>,
+) -> Result<PipelineExecution> {
+    let current = hash.as_deref() == Some(definition_hash(&pipeline)?.as_str());
+    Ok(PipelineExecution {
+        subject: subject.filter(|_| current),
+        pipeline,
+    })
 }
 
 #[cfg(test)]
@@ -283,15 +375,59 @@ mod tests {
     #[tokio::test]
     async fn owned_pipelines_are_the_subjects_enabled_realtime_ones() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE pipeline (name TEXT, org TEXT, execution_subject TEXT, enabled BOOLEAN, source_type TEXT)")
+        db.execute_unprepared("CREATE TABLE pipeline (id TEXT, name TEXT, org TEXT, enabled BOOLEAN, source_type TEXT)")
             .await
             .unwrap();
+        db.execute_unprepared(CREATE_TABLE).await.unwrap();
         db.execute_unprepared(
-            "INSERT INTO pipeline VALUES ('b','org','bob',true,'realtime'), ('a','org','bob',true,'realtime'), ('off','org','bob',false,'realtime'), ('sched','org','bob',true,'scheduled'), ('other','org','ann',true,'realtime'), ('elsewhere','org2','bob',true,'realtime')",
+            "INSERT INTO pipeline VALUES ('1','b','org',true,'realtime'), ('2','a','org',true,'realtime'), ('3','off','org',false,'realtime'), ('4','sched','org',true,'scheduled'), ('5','other','org',true,'realtime'), ('6','elsewhere','org2',true,'realtime')",
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO rbac_pipeline_execution VALUES ('org','1','h','bob'), ('org','2','h','bob'), ('org','3','h','bob'), ('org','4','h','bob'), ('org','5','h','ann'), ('org2','6','h','bob')",
         )
         .await
         .unwrap();
         assert_eq!(owned_by_on(&db, "org", "bob").await.unwrap(), ["a", "b"]);
         assert!(owned_by_on(&db, "org", "nobody").await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_identity_holds_only_for_the_definition_it_was_recorded_with() {
+        let pipeline = Pipeline {
+            id: "p".into(),
+            version: 1,
+            enabled: true,
+            org: "org".into(),
+            name: "p".into(),
+            description: String::new(),
+            source: Default::default(),
+            kind: Default::default(),
+            nodes: vec![],
+            edges: vec![],
+        };
+        let hash = definition_hash(&pipeline).unwrap();
+        let subject = || Some("saver".to_string());
+        let toggled = Pipeline {
+            enabled: false,
+            version: 2,
+            ..pipeline.clone()
+        };
+        assert_eq!(
+            paired(toggled, Some(hash.clone()), subject())
+                .unwrap()
+                .subject,
+            subject()
+        );
+        let edited = Pipeline {
+            edges: vec![config::meta::pipeline::components::Edge::new(
+                "a".into(),
+                "b".into(),
+            )],
+            ..pipeline.clone()
+        };
+        assert_eq!(paired(edited, Some(hash), subject()).unwrap().subject, None);
+        assert_eq!(paired(pipeline, None, subject()).unwrap().subject, None);
     }
 }

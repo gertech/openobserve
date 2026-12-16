@@ -67,8 +67,7 @@ CREATE TABLE IF NOT EXISTS pipeline
     stream_type     VARCHAR(50),
     derived_stream  TEXT,
     nodes           TEXT,
-    edges           TEXT,
-    execution_subject TEXT
+    edges           TEXT
 );
             "#,
         )
@@ -103,7 +102,6 @@ CREATE TABLE IF NOT EXISTS pipeline
     }
 
     async fn put(&self, pipeline: &Pipeline) -> Result<bool> {
-        let subject = super::execution::recorded_subject().await;
         let client = CLIENT_RW.clone();
         let mut tx = client.begin().await?;
 
@@ -184,8 +182,6 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
             }
         };
 
-        super::execution::record_sqlite(&mut tx, pipeline, subject, inserted).await?;
-
         if let Err(e) = tx.commit().await {
             log::error!("[SQLITE] commit push pipeline error: {e}");
             return Err(e.into());
@@ -197,7 +193,6 @@ INSERT INTO pipeline (id, version, enabled, name, description, org, source_type,
     }
 
     async fn update(&self, pipeline: &Pipeline, expected_version: Option<i32>) -> Result<bool> {
-        let subject = super::execution::recorded_subject().await;
         let client = CLIENT_RW.clone();
         let mut tx = client.begin().await?;
 
@@ -277,8 +272,6 @@ UPDATE pipeline
                 return Err(super::write_error(e));
             }
         };
-
-        super::execution::record_sqlite(&mut tx, pipeline, subject, updated).await?;
 
         if let Err(e) = tx.commit().await {
             log::error!("[SQLITE] commit push pipeline error: {e}");

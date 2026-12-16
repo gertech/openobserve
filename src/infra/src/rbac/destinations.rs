@@ -196,6 +196,11 @@ pub async fn authorized_alert_destination_with_template(
     approved_destination(&engine, subject, org, sources, name).await
 }
 
+/// The current name of the org's destination `id`, read from the primary.
+pub async fn destination_name(org: &str, id: &str) -> Result<Option<String>> {
+    destination_name_on(db::get_orm_client_rw().await, org, id).await
+}
+
 async fn approved_destination(
     engine: &Engine,
     subject: &str,
@@ -239,6 +244,18 @@ async fn validate_report_renderer_on<C: ConnectionTrait>(
         "SELECT users.id FROM users INNER JOIN org_users ON users.email = org_users.email WHERE LOWER(users.email) = LOWER($1) AND users.is_root = false AND org_users.org_id = $2 AND (SELECT COUNT(*) FROM org_users AS memberships WHERE memberships.email = users.email) = 1 AND (SELECT COUNT(*) FROM users AS candidates WHERE LOWER(candidates.email) = LOWER($1)) = 1",
         [email.into(), org.into()])).await?.context("report renderer authorization denied")?;
     Ok(row.try_get("", "id")?)
+}
+
+async fn destination_name_on<C: ConnectionTrait>(
+    client: &C,
+    org: &str,
+    id: &str,
+) -> Result<Option<String>> {
+    let row = destinations::Entity::find_by_id(id)
+        .filter(destinations::Column::Org.eq(org))
+        .one(client)
+        .await?;
+    Ok(row.map(|row| row.name))
 }
 
 async fn destination_snapshot(
@@ -422,7 +439,11 @@ mod tests {
             "INSERT INTO templates (id,org,name,is_default,type,body,title,kind,applies_to) VALUES ($1,'org','template',false,'http','body',NULL,'custom','[]')", [template_id.clone().into()])).await.unwrap();
         db.execute(Statement::from_sql_and_values(DbBackend::Sqlite,
             "INSERT INTO destinations (id,org,name,module,template_id,type) VALUES ($1,'org','ops','alert',$2,$3)",
-            [id.into(), template_id.into(), serde_json::json!({"type":"http","url":"https://first.example"}).to_string().into()])).await.unwrap();
+            [id.clone().into(), template_id.into(), serde_json::json!({"type":"http","url":"https://first.example"}).to_string().into()])).await.unwrap();
+        let named = |org, id| destination_name_on(&db, org, id);
+        assert_eq!(named("org", &id).await.unwrap().as_deref(), Some("ops"));
+        assert_eq!(named("other", &id).await.unwrap(), None);
+        assert_eq!(named("org", "missing").await.unwrap(), None);
         let (_, original, template) = destination_snapshot_on(&db, "org", "ops").await.unwrap();
         assert_eq!(template.unwrap().body, "body");
         assert!(destination_snapshot_on(&db, "other", "ops").await.is_err());
