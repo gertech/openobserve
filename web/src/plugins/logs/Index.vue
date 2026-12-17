@@ -224,6 +224,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                         data-test="logs-search-no-stream-selected-text"
                         @select-stream="onSelectStream"
                         @pick-stream="onPickStream"
+                        @search-field="onSearchField"
                       />
                     </div>
                     <div
@@ -610,6 +611,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                     data-test="logs-drill-down-no-stream-selected-text"
                     @select-stream="onSelectStream"
                     @pick-stream="onPickStream"
+                    @search-field="onSearchField"
                   />
                   <LogsErrorState
                     v-else-if="searchObj.data.filterErrMsg !== '' && searchObj.loading === false"
@@ -858,7 +860,7 @@ import { featureState, streamTypeFeature } from "@/utils/featureGate";
 import { inheritedRetentionDays } from "@/utils/dataRetention";
 import { isUserDataStream } from "@/utils/internalStreams";
 import { useLicenseLocks } from "@/composables/useFeatureLock";
-import { verifyOrganizationStatus, deepCopy, addSpacesToOperators } from "@/utils/zincutils";
+import { verifyOrganizationStatus, deepCopy } from "@/utils/zincutils";
 import MainLayoutCloudMixin from "@/enterprise/mixins/mainLayout.mixin";
 import useLogs from "@/composables/useLogs";
 import useStreamFields from "@/composables/useLogs/useStreamFields";
@@ -871,7 +873,11 @@ import {
   getStreamFromQuery,
   extractWhereClause,
 } from "@/utils/query/sqlUtils";
-import { buildColumnIdentifierAst, quoteSqlIdentifierIfNeeded } from "@/utils/query/sqlIdentifiers";
+import {
+  buildColumnIdentifierAst,
+  quoteSqlIdentifierIfNeeded,
+  requoteFilterFieldNames,
+} from "@/utils/query/sqlIdentifiers";
 import {
   armSelectList,
   fieldNamesOfStream,
@@ -928,6 +934,7 @@ import FirstDataPanel from "@/components/ingestion/FirstDataPanel.vue";
 import AnomalyOriginBanner from "@/components/alerts/AnomalyOriginBanner.vue";
 import type { FirstEventResult } from "@/composables/firstEvent/useFirstEventWatch";
 import LogsNoStreamState from "@/plugins/logs/LogsNoStreamState.vue";
+import { buildConditionsFilter, type FieldFirstSearch } from "@/utils/logs/fieldFirstSearch";
 import LogsErrorState from "@/plugins/logs/LogsErrorState.vue";
 import LogsNoFtsPanel from "@/plugins/logs/LogsNoFtsPanel.vue";
 import LogsMissingStreamBanner from "@/plugins/logs/LogsMissingStreamBanner.vue";
@@ -2285,20 +2292,10 @@ export default defineComponent({
           if (!hasSelect) {
             if (currentQuery != "") {
               if (currentQuery.trim() != "") {
-                const parsedFilterQuery = addSpacesToOperators(currentQuery)
-                  .split(" ")
-                  .map((token: string) => token.replaceAll('"', ""));
-                const streamFieldNames = new Set(
+                const streamFieldNames = new Set<string>(
                   searchObj.data.stream.selectedStreamFields.map((item: any) => item.name),
                 );
-
-                for (const [index, token] of parsedFilterQuery.entries()) {
-                  if (streamFieldNames.has(token)) {
-                    parsedFilterQuery[index] = quoteSqlIdentifierIfNeeded(token);
-                  }
-                }
-
-                whereClause = "WHERE " + parsedFilterQuery.join(" ");
+                whereClause = "WHERE " + requoteFilterFieldNames(currentQuery, streamFieldNames);
               }
             }
 
@@ -2936,6 +2933,65 @@ export default defineComponent({
     const onPickStream = (stream: string) => {
       searchObj.data.stream.selectedStream = [stream];
       onStreamChange("", { origin: "selector" });
+    };
+
+    // Fires when the run ends without an error, with whether it found rows, so the funnel can tell useful searches from empty ones.
+    const trackFieldSearch = (request: FieldFirstSearch, mode: "sql" | "builder") => {
+      let started = searchObj.loading === true;
+      const stop = watch(
+        () => searchObj.loading,
+        (loading) => {
+          if (loading) {
+            started = true;
+            return;
+          }
+          if (!started) return;
+          stop();
+          if (searchObj.data.errorMsg) return;
+          analytics.track("logs_field_search_run", {
+            mode,
+            has_results: (searchObj.data.queryResults?.hits?.length ?? 0) > 0,
+            conditions: request.conditions.length,
+            streams: request.streams.length,
+          });
+        },
+      );
+    };
+
+    const onSearchField = async (request: FieldFirstSearch) => {
+      const sameStreams = (names: string[]) => [...names].sort().join();
+      // Drill down cannot run SQL and Patterns takes one stream, while this search can span several.
+      if (searchObj.meta.logsVisualizeToggle !== "logs")
+        await searchBarRef.value?.onLogsVisualizeToggleUpdate?.("logs");
+      searchObj.data.stream.selectedStream = request.streams;
+      if (request.sql) {
+        // Marked manual, so the SQL-mode watcher does not rewrite the query this search is about to set.
+        searchObj.meta.sqlModeManualTrigger = true;
+        searchBarRef.value?.setSqlMode?.(true);
+      }
+      if (request.sql && searchObj.meta.sqlMode === true) {
+        await nextTick();
+        await onStreamChange(request.sql, { origin: "selector" });
+        if (sameStreams(searchObj.data.stream.selectedStream) !== sameStreams(request.streams))
+          return;
+        trackFieldSearch(request, "sql");
+        // Without query_on_stream_selection the switch above has already run it.
+        if (store.state.zoConfig.query_on_stream_selection)
+          searchBarRef.value?.handleRunQueryFn?.();
+        return;
+      }
+      // The filter goes in after the stream switch, which rebuilds the query from scratch.
+      await onStreamChange("", { origin: "selector" });
+      // A pick made while the schemas loaded wins over this one.
+      if (sameStreams(searchObj.data.stream.selectedStream) !== sameStreams(request.streams))
+        return;
+      searchObj.data.stream.addToFilter = buildConditionsFilter(
+        request.conditions,
+        searchObj.meta.sqlMode === true,
+      );
+      await nextTick();
+      trackFieldSearch(request, "builder");
+      searchBarRef.value?.handleRunQueryFn?.();
     };
 
     const firstDataArrival = ref<FirstEventResult | null>(null);
@@ -4991,6 +5047,7 @@ export default defineComponent({
     };
 
     useLogsUrlSync({
+      goToPage: (page) => searchResultRef.value?.changePage?.(page) ?? false,
       panelData: (surface) =>
         surface === "visualize"
           ? dashboardPanelData
@@ -5183,6 +5240,7 @@ export default defineComponent({
       queryErrorDoor,
       onSelectStream,
       onPickStream,
+      onSearchField,
       drillDownStreamSelectRef,
       drillDownIdleRail,
       drillDownSidebarWidth,

@@ -139,9 +139,7 @@ pub(crate) async fn search(
         input.cache == CacheMode::Refresh,
     );
     request.rbac_subject = infra::rbac::caller::subject();
-    if let Some(streaming) = &streaming
-        && !in_req.query.track_total_hits
-    {
+    if let Some(streaming) = &streaming {
         request.set_streaming_output(true, Some(streaming.id.to_string()));
         request.streaming_slice_only = streaming.slice_only;
     }
