@@ -262,6 +262,9 @@ pub async fn update_detection(
     if let Err(resp) = super::validate_detection(&org_id, None, &alert).await {
         return resp;
     }
+    if let Err(denied) = crate::rbac::bind_alert(&mut alert, &org_id, &user_id).await {
+        return denied;
+    }
     audit::mark();
     let conn = infra::db::get_orm_client_rw().await;
     match openobserve_core::alerts::alert::update(conn, &org_id, None, alert).await {
