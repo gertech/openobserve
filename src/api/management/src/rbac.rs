@@ -340,7 +340,7 @@ mod tests {
 
     /// Saves outside these hooks would keep the wrong identity or none, and stop running.
     #[test]
-    fn clone_and_v1_report_saves_bind_the_caller() {
+    fn clone_detection_and_v1_report_saves_bind_the_caller() {
         let body = |source: &'static str, signature: &str| {
             let start = source.find(signature).expect(signature);
             let rest = &source[start..];
@@ -353,6 +353,12 @@ mod tests {
             .expect("clone binds the caller");
         assert!(bound < clone.find("alert::create(").expect("clone saves"));
         assert!(clone.contains("allows_type(Some(&AlertTypeFilter::Composite))"));
+        let detections = include_str!("request/security/detections.rs");
+        let detection = body(detections, "pub async fn update_detection(");
+        let bound = detection
+            .find("crate::rbac::bind_alert(")
+            .expect("a detection edit binds the editor");
+        assert!(bound < detection.find("alert::update(").expect("detection saves"));
         let reports = include_str!("request/dashboards/reports.rs");
         for signature in ["pub async fn create_report(", "pub async fn update_report("] {
             let handler = body(reports, signature);
