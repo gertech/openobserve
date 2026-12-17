@@ -84,3 +84,15 @@ async fn rbac_rejects_alert_execution_without_scoped_identity() {
         Err(AlertError::PermissionDenied)
     ));
 }
+
+#[tokio::test]
+async fn a_save_never_keeps_a_copied_execution_subject() {
+    let mut alert = config::meta::alerts::alert::Alert::default();
+    alert.execution_subject = Some("source-author".to_string());
+    assert!(
+        super::rbac::bind(&mut alert, "default", "cloner@example.com")
+            .await
+            .is_ok()
+    );
+    assert!(alert.execution_subject.is_none());
+}
