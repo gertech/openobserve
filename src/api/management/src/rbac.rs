@@ -20,8 +20,8 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::response::Response;
 use config::meta::{
     alerts::alert::Alert,
-    dashboards::{Dashboard, ListDashboardsParams},
-    folder::{Folder, FolderType},
+    dashboards::{Dashboard, ListDashboardsParams, reports::Report},
+    folder::{DEFAULT_FOLDER, Folder, FolderType},
 };
 use db::folders::FolderError;
 use infra::{
@@ -134,6 +134,17 @@ pub(crate) async fn bind_alert(
     openobserve_core::alerts::rbac::bind(alert, org_id, user_id)
         .await
         .map_err(|_| MetaHttpResponse::forbidden("Alert authorization denied"))
+}
+
+/// Binds a report saved through v1, which always lives in the default folder, create or update.
+pub(crate) async fn bind_v1_report(
+    report: &mut Report,
+    org_id: &str,
+    user_id: &str,
+) -> Result<(), Response> {
+    openobserve_core::dashboards::reports::scoped::bind_new(report, org_id, user_id, DEFAULT_FOLDER)
+        .await
+        .map_err(MetaHttpResponse::forbidden)
 }
 
 /// The `(alert_id, name, folder_id)` parents the user may read.
@@ -324,6 +335,34 @@ mod tests {
             ),
         ] {
             assert_eq!(source.matches(hook).count(), count, "{hook}");
+        }
+    }
+
+    /// Saves outside these hooks would keep the wrong identity or none, and stop running.
+    #[test]
+    fn clone_and_v1_report_saves_bind_the_caller() {
+        let body = |source: &'static str, signature: &str| {
+            let start = source.find(signature).expect(signature);
+            let rest = &source[start..];
+            rest[..rest.find("\n}\n").expect("handler end")].to_owned()
+        };
+        let alerts = include_str!("request/alerts/mod.rs");
+        let clone = body(alerts, "pub async fn clone_alert(");
+        let bound = clone
+            .find("crate::rbac::bind_alert(")
+            .expect("clone binds the caller");
+        assert!(bound < clone.find("alert::create(").expect("clone saves"));
+        assert!(clone.contains("allows_type(Some(&AlertTypeFilter::Composite))"));
+        let reports = include_str!("request/dashboards/reports.rs");
+        for signature in ["pub async fn create_report(", "pub async fn update_report("] {
+            let handler = body(reports, signature);
+            let bound = handler
+                .find("crate::rbac::bind_v1_report(")
+                .expect(signature);
+            assert!(
+                bound < handler.find("reports::save(").expect(signature),
+                "{signature}"
+            );
         }
     }
 }

@@ -202,9 +202,9 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         | ("GET" | "POST" | "DELETE", "/api/{org_id}/query_history")
         | ("PATCH" | "DELETE", "/api/{org_id}/query_history/{id}")
         | ("PUT", "/api/{org_id}/rename")
-        | ("GET", "/api/{org_id}/reports")
+        | ("GET" | "POST", "/api/{org_id}/reports")
         | ("DELETE", "/api/{org_id}/reports/bulk")
-        | ("GET" | "DELETE", "/api/{org_id}/reports/{name}")
+        | ("GET" | "PUT" | "DELETE", "/api/{org_id}/reports/{name}")
         | ("PUT", "/api/{org_id}/reports/{name}/enable")
         | ("PUT", "/api/{org_id}/reports/{name}/trigger")
         | ("GET", "/api/{org_id}/resources/_search")
@@ -267,7 +267,8 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         }
         ("GET", "/api/v2/{org_id}/alerts") => Member,
         ("POST", "/api/v2/{org_id}/alerts") => Permission(Action::Write, Alert, "*"),
-        ("GET", "/api/v2/{org_id}/alerts/{alert_id}") => {
+        ("GET", "/api/v2/{org_id}/alerts/{alert_id}")
+        | ("POST", "/api/v2/{org_id}/alerts/{alert_id}/clone") => {
             Permission(Action::Read, Alert, "alert_id")
         }
         ("PUT", "/api/v2/{org_id}/alerts/{alert_id}")

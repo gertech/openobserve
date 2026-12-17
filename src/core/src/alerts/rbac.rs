@@ -91,6 +91,8 @@ pub fn allows_type(alert_type: Option<&AlertTypeFilter>) -> bool {
 }
 
 pub async fn bind(alert: &mut Alert, org: &str, email: &str) -> Result<()> {
+    // A clone carries its source's subject; it must not survive a save made while RBAC is off.
+    alert.execution_subject = None;
     if !infra::rbac::enabled() {
         return Ok(());
     }

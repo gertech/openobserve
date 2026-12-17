@@ -105,6 +105,11 @@ pub async fn create_report(
     axum::Json(report): axum::Json<Report>,
 ) -> Response {
     let mut report = report;
+    if let Err(denied) =
+        crate::rbac::bind_v1_report(&mut report, &org_id, &user_email.user_id).await
+    {
+        return denied;
+    }
     if report.owner.is_empty() {
         report.owner = user_email.user_id.clone();
     }
@@ -168,6 +173,11 @@ pub async fn update_report(
     axum::Json(report): axum::Json<Report>,
 ) -> Response {
     let mut report = report;
+    if let Err(denied) =
+        crate::rbac::bind_v1_report(&mut report, &org_id, &user_email.user_id).await
+    {
+        return denied;
+    }
     report.last_edited_by = user_email.user_id.clone();
     #[cfg(feature = "enterprise")]
     let saved = save_checked(

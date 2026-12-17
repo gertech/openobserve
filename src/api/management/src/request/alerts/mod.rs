@@ -2360,7 +2360,7 @@ pub async fn export_alert(
 )]
 pub async fn clone_alert(
     Path((org_id, alert_id)): Path<(String, String)>,
-    #[cfg(feature = "enterprise")] Headers(user_email): Headers<UserEmail>,
+    Headers(user_email): Headers<UserEmail>,
     Json(req_body): Json<CloneAlertRequestBody>,
 ) -> Response {
     let alert_id_str = alert_id.clone();
@@ -2441,6 +2441,11 @@ pub async fn clone_alert(
             {
                 return resp;
             }
+            if let Err(denied) =
+                crate::rbac::bind_alert(&mut src_alert, &org_id, &user_email.user_id).await
+            {
+                return denied;
+            }
             match alert::create(client, &org_id, &dst_folder, src_alert, false).await {
                 Ok(saved) => {
                     let id = saved.id.map(|id| id.to_string()).unwrap_or_default();
@@ -2451,6 +2456,9 @@ pub async fn clone_alert(
             }
         }
         Err(AlertError::AlertNotFound) => {
+            if !openobserve_core::alerts::rbac::allows_type(Some(&AlertTypeFilter::Composite)) {
+                return MetaHttpResponse::forbidden("Unsupported scoped alert type");
+            }
             if let Some(_composite) =
                 openobserve_core::alerts::composite::get_composite(&org_id, &alert_id_str)
                     .await
