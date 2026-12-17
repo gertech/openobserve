@@ -293,8 +293,6 @@ fn only_scoped_promql_execution_routes_are_declared() {
             "metadata",
             "series",
             "labels",
-            "format_query",
-            "parse_tree",
             "write",
         ] {
             assert_eq!(
@@ -479,5 +477,32 @@ fn scoped_collections_delegate_to_permission_filtered_handlers() {
             disposition("POST", path),
             Disposition::Permission(Action::Write, _, "*")
         ));
+    }
+}
+
+#[test]
+fn self_authenticating_credential_and_background_only_routes_stay_refused() {
+    // Declaring any of these would skip authorization, because they authenticate themselves or
+    // not at all; credential and background-only features stay refused too.
+    for (method, path) in [
+        ("ANY", "/datadog/{org_id}/{*rest}"),
+        ("GET", "/proxy/{org_id}/{*target_url}"),
+        ("POST", "/aws/{org_id}/{stream_name}/_kinesis_firehose"),
+        ("POST", "/gcp/{org_id}/{stream_name}/_sub"),
+        ("POST", "/api/slack/events"),
+        ("POST", "/api/v2/{org_id}/incidents/events/{token}"),
+        ("POST", "/api/v2/{org_id}/oncall/ack"),
+        ("GET", "/api/v2/{org_id}/alerts/charts/render"),
+        ("GET", "/api/{org_id}/passcode"),
+        ("GET", "/api/{org_id}/rumtoken"),
+        ("POST", "/api/{org_id}/synthetics"),
+        ("POST", "/api/{org_id}/status_pages"),
+        ("POST", "/api/{org_id}/slos"),
+    ] {
+        assert_eq!(
+            disposition(method, path),
+            Disposition::Unsupported,
+            "{method} {path}"
+        );
     }
 }
