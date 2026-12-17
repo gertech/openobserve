@@ -39,12 +39,13 @@ use serde::Deserialize;
 pub(crate) const FORWARD_PREFIX: &str = "/internal/rbac/v1";
 
 /// The ingestion routes whose handlers authorize each destination for an org ingestion token.
-const TOKEN_INGEST_ROUTES: [&str; 6] = [
+const TOKEN_INGEST_ROUTES: [&str; 7] = [
     "/api/{org_id}/{stream_name}/_json",
     "/api/{org_id}/{stream_name}/_multi",
     "/api/{org_id}/ingest/metrics/_json",
     "/api/{org_id}/v1/traces",
     "/api/{org_id}/otel/v1/traces",
+    "/api/{org_id}/traces",
     "/api/{org_id}/v1/logs",
 ];
 
@@ -151,7 +152,10 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         ("GET" | "POST", "/api/{org_id}/prometheus/api/v1/query")
         | ("GET" | "POST", "/api/{org_id}/prometheus/api/v1/query_range") => MetricsQuery,
         ("GET", "/api/organizations") => Identity,
-        ("GET", "/api/{org_id}/config") => Member,
+        (
+            "GET",
+            "/api/{org_id}/config" | "/api/{org_id}/sample_data" | "/api/{org_id}/announcements",
+        ) => Member,
         ("GET" | "POST", "/api/{org_id}/settings")
         | ("GET" | "POST", "/api/{org_id}/users")
         | ("POST" | "PUT" | "DELETE", "/api/{org_id}/users/{email_id}")
@@ -230,7 +234,10 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         | ("DELETE", "/api/{org_id}/users/bulk") => Permission(Action::Manage, Organization, ""),
         ("GET", "/api/{org_id}/streams") => Member,
         ("POST", "/api/{org_id}/ingest/metrics/_json") => Member,
-        ("POST", "/api/{org_id}/v1/traces" | "/api/{org_id}/otel/v1/traces") => Member,
+        (
+            "POST",
+            "/api/{org_id}/v1/traces" | "/api/{org_id}/otel/v1/traces" | "/api/{org_id}/traces",
+        ) => Member,
         ("POST", "/api/{org_id}/v1/logs") => Member,
         (
             "GET",
@@ -244,12 +251,17 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
             Permission(Action::Read, Stream, "stream_name")
         }
         ("POST", "/api/{org_id}/streams/{stream_name}")
-        | ("PUT", "/api/{org_id}/streams/{stream_name}/settings") => {
-            Permission(Action::Write, Stream, "stream_name")
-        }
-        ("DELETE", "/api/{org_id}/streams/{stream_name}") => {
-            Permission(Action::Delete, Stream, "stream_name")
-        }
+        | (
+            "PUT",
+            "/api/{org_id}/streams/{stream_name}/settings"
+            | "/api/{org_id}/streams/{stream_name}/update_fields"
+            | "/api/{org_id}/streams/{stream_name}/delete_fields",
+        ) => Permission(Action::Write, Stream, "stream_name"),
+        (
+            "DELETE",
+            "/api/{org_id}/streams/{stream_name}"
+            | "/api/{org_id}/streams/{stream_name}/data_by_time_range",
+        ) => Permission(Action::Delete, Stream, "stream_name"),
         ("GET", "/api/v2/{org_id}/reports") => Member,
         ("POST", "/api/v2/{org_id}/reports") => Permission(Action::Write, Report, "*"),
         ("GET", "/api/v2/{org_id}/reports/{report_id}") => {
@@ -267,24 +279,51 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         }
         ("GET", "/api/v2/{org_id}/alerts") => Member,
         ("POST", "/api/v2/{org_id}/alerts") => Permission(Action::Write, Alert, "*"),
-        ("GET", "/api/v2/{org_id}/alerts/{alert_id}")
-        | ("POST", "/api/v2/{org_id}/alerts/{alert_id}/clone") => {
-            Permission(Action::Read, Alert, "alert_id")
-        }
+        (
+            "GET",
+            "/api/v2/{org_id}/alerts/{alert_id}"
+            | "/api/v2/{org_id}/alerts/{alert_id}/acks"
+            | "/api/v2/{org_id}/alerts/{alert_id}/groups"
+            | "/api/v2/{org_id}/alerts/{alert_id}/groups/transitions"
+            | "/api/v2/{org_id}/alerts/{alert_id}/leases"
+            | "/api/v2/{org_id}/alerts/{alert_id}/slo-preview",
+        )
+        | (
+            "POST",
+            "/api/v2/{org_id}/alerts/{alert_id}/clone"
+            | "/api/v2/{org_id}/alerts/{alert_id}/export",
+        ) => Permission(Action::Read, Alert, "alert_id"),
         ("PUT", "/api/v2/{org_id}/alerts/{alert_id}")
         | ("PATCH", "/api/v2/{org_id}/alerts/{alert_id}/enable")
-        | ("PATCH", "/api/v2/{org_id}/alerts/{alert_id}/trigger") => {
-            Permission(Action::Write, Alert, "alert_id")
-        }
+        | ("PATCH", "/api/v2/{org_id}/alerts/{alert_id}/trigger")
+        | (
+            "POST",
+            "/api/v2/{org_id}/alerts/{alert_id}/ack"
+            | "/api/v2/{org_id}/alerts/{alert_id}/unack"
+            | "/api/v2/{org_id}/alerts/{alert_id}/leases/{lease_id}/end"
+            | "/api/v2/{org_id}/alerts/{alert_id}/leases/{lease_id}/extend"
+            | "/api/v2/{org_id}/alerts/{alert_id}/leases/{lease_id}/keep",
+        ) => Permission(Action::Write, Alert, "alert_id"),
         ("DELETE", "/api/v2/{org_id}/alerts/{alert_id}") => {
             Permission(Action::Delete, Alert, "alert_id")
         }
         ("GET", "/api/{org_id}/dashboards") => Member,
         ("POST", "/api/{org_id}/dashboards") => Permission(Action::Write, Dashboard, "*"),
-        ("GET", "/api/{org_id}/dashboards/{dashboard_id}") => {
-            Permission(Action::Read, Dashboard, "dashboard_id")
-        }
-        ("PUT", "/api/{org_id}/dashboards/{dashboard_id}")
+        (
+            "GET",
+            "/api/{org_id}/dashboards/{dashboard_id}"
+            | "/api/{org_id}/dashboards/{dashboard_id}/annotations",
+        ) => Permission(Action::Read, Dashboard, "dashboard_id"),
+        (
+            "PUT",
+            "/api/{org_id}/dashboards/{dashboard_id}"
+            | "/api/{org_id}/dashboards/{dashboard_id}/annotations/{timed_annotation_id}",
+        )
+        | ("POST" | "DELETE", "/api/{org_id}/dashboards/{dashboard_id}/annotations")
+        | (
+            "DELETE",
+            "/api/{org_id}/dashboards/{dashboard_id}/annotations/panels/{timed_annotation_id}",
+        )
         | ("POST", "/api/{org_id}/dashboards/{dashboard_id}/panels")
         | ("PUT" | "DELETE", "/api/{org_id}/dashboards/{dashboard_id}/panels/{panel_id}") => {
             Permission(Action::Write, Dashboard, "dashboard_id")
