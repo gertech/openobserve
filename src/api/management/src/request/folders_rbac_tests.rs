@@ -126,7 +126,7 @@ async fn listed() -> BTreeSet<String> {
         .collect()
 }
 
-async fn grant(dashboards: &[(Role, &str)]) {
+async fn grant(kind: ResourceKind, objects: &[(Role, &str)]) {
     let policy = infra::rbac::read_policy(ORG).await.unwrap();
     let mut grants: Vec<_> = policy
         .grants
@@ -134,11 +134,11 @@ async fn grant(dashboards: &[(Role, &str)]) {
         .filter(|grant| grant.role == Role::Admin)
         .collect();
     let subject = infra::rbac::user_subject(EDITOR).await.unwrap();
-    for (role, id) in dashboards {
+    for (role, id) in objects {
         grants.push(Grant {
             subject: subject.clone(),
             role: *role,
-            resources: vec![Resource::new(ResourceKind::Dashboard, id)],
+            resources: vec![Resource::new(kind, id)],
         });
     }
     infra::rbac::replace_policy(ROOT, ORG, policy.version, grants)
@@ -261,7 +261,11 @@ async fn rbac_folders_show_only_folders_with_readable_objects() {
         dashboard(&team_b).await,
         dashboard(&team_c).await,
     );
-    grant(&[(Role::Editor, &a), (Role::Viewer, &c)]).await;
+    grant(
+        ResourceKind::Dashboard,
+        &[(Role::Editor, &a), (Role::Viewer, &c)],
+    )
+    .await;
 
     let visible = listed().await;
     assert!(visible.contains(&team_a) && visible.contains(&team_c));
@@ -313,7 +317,7 @@ async fn rbac_folders_show_only_folders_with_readable_objects() {
     assert_eq!(mv(vec![&a], &team_c).await, StatusCode::OK);
     assert!(!listed().await.contains(&team_a));
 
-    grant(&[(Role::Viewer, "*")]).await;
+    grant(ResourceKind::Dashboard, &[(Role::Viewer, "*")]).await;
     assert!(
         listed()
             .await
@@ -404,11 +408,14 @@ async fn rbac_dashboard_pages_hold_only_readable_dashboards() {
         )
     };
     let readable = [ids[1].clone(), ids[3].clone(), ids[4].clone()];
-    grant(&[
-        (Role::Viewer, &ids[1]),
-        (Role::Editor, &ids[3]),
-        (Role::Viewer, &ids[4]),
-    ])
+    grant(
+        ResourceKind::Dashboard,
+        &[
+            (Role::Viewer, &ids[1]),
+            (Role::Editor, &ids[3]),
+            (Role::Viewer, &ids[4]),
+        ],
+    )
     .await;
     let mut expected = openobserve_core::dashboards::list_dashboards(EDITOR, unpaged())
         .await
@@ -431,7 +438,7 @@ async fn rbac_dashboard_pages_hold_only_readable_dashboards() {
         .collect();
     assert_eq!(listed, expected[..2]);
 
-    grant(&[(Role::Viewer, "*")]).await;
+    grant(ResourceKind::Dashboard, &[(Role::Viewer, "*")]).await;
     for index in 0..4 {
         let unrestricted = openobserve_core::dashboards::list_dashboards(EDITOR, params(index))
             .await
@@ -450,7 +457,11 @@ async fn rbac_bulk_delete_needs_delete_on_every_dashboard() {
     fixture().await;
     let team = folder("team").await;
     let (owned, viewed) = (dashboard(&team).await, dashboard(&team).await);
-    grant(&[(Role::Editor, &owned), (Role::Viewer, &viewed)]).await;
+    grant(
+        ResourceKind::Dashboard,
+        &[(Role::Editor, &owned), (Role::Viewer, &viewed)],
+    )
+    .await;
     let bulk = |ids: Vec<&String>| {
         let body = json!({ "ids": ids });
         async move {
@@ -466,4 +477,32 @@ async fn rbac_bulk_delete_needs_delete_on_every_dashboard() {
     assert_eq!(bulk(vec![&owned]).await, StatusCode::OK);
     assert!(!exists(&owned).await);
     assert!(exists(&viewed).await);
+}
+
+#[tokio::test]
+async fn rbac_ack_needs_write_on_the_alert_not_an_upstream_role() {
+    if ran_in_child("rbac_ack_needs_write_on_the_alert_not_an_upstream_role") {
+        return;
+    }
+    use openobserve_core::alerts::ack::{self, AckError, Act, Groups, Problem, Via};
+    fixture().await;
+    let problem = Problem::Firing {
+        target: ack::AckTarget {
+            org_id: ORG.into(),
+            alert_id: "alert-a".into(),
+            name: "a".into(),
+            folder_id: "default".into(),
+            multi_alert: false,
+            composite: false,
+            silence_micros: 0,
+            evaluates_through_silence: false,
+        },
+        groups: Groups::All,
+    };
+    let refused = ack::authorize_problem(&problem, EDITOR, Act::Ack).await;
+    assert!(matches!(refused, Err(AckError::Refused(_))), "{refused:?}");
+
+    grant(ResourceKind::Alert, &[(Role::Editor, "alert-a")]).await;
+    let allowed = ack::authorize_problem(&problem, EDITOR, Act::Ack).await;
+    assert!(matches!(allowed, Ok(Via::Fga)), "{allowed:?}");
 }

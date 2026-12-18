@@ -27,7 +27,10 @@ use config::meta::{
 use db::alerts::{destinations::DestinationError, templates::TemplateError};
 use infra::rbac::{Action, Resource, ResourceKind, caller::Caller};
 
-use super::alert::AlertError;
+use super::{
+    ack::{AuthorizeFacts, Problem},
+    alert::AlertError,
+};
 
 tokio::task_local! {
     // Only [`RunAsExecutionSubject`] sets it, so a derived stream, which records no identity, is
@@ -209,6 +212,16 @@ pub async fn authorize_evaluation(alert: &Alert) -> Result<()> {
     Ok(())
 }
 
+/// Under RBAC, Write on the alert or on any alert of its incident replaces the upstream edit
+/// right, OpenFGA or role, that lets a user ack; failing to read it refuses.
+pub async fn ack_facts(problem: &Problem, actor: &str, facts: &mut AuthorizeFacts) {
+    if infra::rbac::enabled() && !facts.root {
+        facts.fga_enabled = true;
+        facts.fga_allows = writes_any(problem, actor).await.unwrap_or(false);
+        facts.fga_unavailable = None;
+    }
+}
+
 /// The sources a notification is approved for; `None` with RBAC off.
 pub async fn notification_sources(alert: &Alert) -> Result<Option<Vec<Resource>>, AlertError> {
     if !infra::rbac::enabled() {
@@ -298,6 +311,23 @@ async fn approved_destination(
         .ok_or(AlertError::PermissionDenied)?;
     infra::rbac::authorized_alert_destination_with_template(subject, &alert.org_id, sources, name)
         .await
+}
+
+async fn writes_any(problem: &Problem, actor: &str) -> Result<bool> {
+    let ids: Vec<String> = match problem {
+        Problem::Firing { target, .. } => vec![target.alert_id.clone()],
+        Problem::Incident { incident_id, .. } => {
+            infra::table::alert_incidents::get_incident_alerts(incident_id)
+                .await?
+                .into_iter()
+                .map(|alert| alert.alert_id)
+                .collect()
+        }
+    };
+    let resource = |id: &String| Resource::new(ResourceKind::Alert, id);
+    let writable =
+        infra::rbac::retain_allowed(actor, problem.org_id(), Action::Write, ids, resource);
+    Ok(!writable.await?.is_empty())
 }
 
 #[cfg(test)]

@@ -509,7 +509,8 @@ pub async fn problem_of_page(org_id: &str, response_id: &str) -> Result<Problem,
 /// Lets the actor act on the problem; `Refused` says who can act instead. [strong] (reads)
 pub async fn authorize_problem(p: &Problem, actor: &str, act: Act) -> Result<Via, AckError> {
     let pages = problem_pages(p).await?;
-    let facts = gather_facts(p, actor, &pages).await;
+    let mut facts = gather_facts(p, actor, &pages).await;
+    super::rbac::ack_facts(p, actor, &mut facts).await;
     if let Some(via) = decide(actor, &facts) {
         return Ok(via);
     }
