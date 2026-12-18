@@ -149,6 +149,21 @@ pub async fn retain_allowed<T>(
     super::retain_allowed(&user_email()?, organization, action, items, resource).await
 }
 
+/// [`super::authorize_all`] for the request's caller; a request without one is denied.
+pub async fn authorize_all(
+    organization: &str,
+    actions: &[Action],
+    resources: &[Resource],
+) -> Result<()> {
+    if !super::enabled() {
+        return Ok(());
+    }
+    let caller = current();
+    let subject = policy_subject(caller.as_ref())?;
+    super::authorize_all(subject, organization, actions, resources).await?;
+    Ok(())
+}
+
 /// The verified email of the request's user; any other caller is denied.
 fn user_email() -> Result<String> {
     match current() {

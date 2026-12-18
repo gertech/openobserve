@@ -352,7 +352,14 @@ pub(super) fn disposition(method: &str, path: &str) -> Disposition {
         )
         | ("PATCH", "/api/{org_id}/dashboards/move")
         | ("PUT", "/api/{org_id}/folders/dashboards/{dashboard_id}")
-        | ("PATCH", "/api/v2/{org_id}/alerts/move" | "/api/v2/{org_id}/reports/move") => Member,
+        | ("PATCH", "/api/v2/{org_id}/alerts/move" | "/api/v2/{org_id}/reports/move")
+        | ("POST", "/api/v2/{org_id}/alerts/bulk/enable")
+        | (
+            "DELETE",
+            "/api/v2/{org_id}/alerts/bulk"
+            | "/api/v2/{org_id}/reports/bulk"
+            | "/api/{org_id}/dashboards/bulk",
+        ) => Member,
         ("POST", "/api/v2/{org_id}/folders/{folder_type}")
         | ("PUT" | "DELETE", "/api/v2/{org_id}/folders/{folder_type}/{folder_id}") => {
             Permission(Action::Manage, Organization, "")

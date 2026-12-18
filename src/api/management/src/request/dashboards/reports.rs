@@ -938,6 +938,9 @@ pub async fn delete_report_bulk_v2(
 ) -> Response {
     let _user_id = user_email.user_id;
     let _folder_id = get_folder(uri.query().unwrap_or(""));
+    if let Some(denied) = crate::rbac::delete_reports(&org_id, &req.ids).await {
+        return denied;
+    }
 
     #[cfg(feature = "enterprise")]
     for id in &req.ids {
