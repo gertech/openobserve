@@ -19,7 +19,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
-    routing::{get, patch},
+    routing::{delete, get, patch},
 };
 use config::meta::dashboards::reports::{Report, ReportExecutionContext};
 use infra::rbac::{Grant, Resource, ResourceKind, Role};
@@ -32,7 +32,10 @@ const EDITOR: &str = "editor@folders.test";
 
 fn app() -> Router {
     use crate::request::{
-        dashboards::{create_dashboard, list_dashboards, move_dashboards, reports::move_reports},
+        dashboards::{
+            create_dashboard, delete_dashboard_bulk, list_dashboards, move_dashboards,
+            reports::move_reports,
+        },
         folders::{create_folder, get_folder, get_folder_by_name, list_folders},
     };
     Router::new()
@@ -53,6 +56,7 @@ fn app() -> Router {
             get(list_dashboards).post(create_dashboard),
         )
         .route("/{org_id}/dashboards/move", patch(move_dashboards))
+        .route("/{org_id}/dashboards/bulk", delete(delete_dashboard_bulk))
         .route("/v2/{org_id}/reports/move", patch(move_reports))
 }
 
@@ -436,4 +440,30 @@ async fn rbac_dashboard_pages_hold_only_readable_dashboards() {
         assert_eq!(page(index).await, unrestricted, "page {index}");
     }
     assert_eq!(page(0).await, [ids[0].clone(), ids[1].clone()]);
+}
+
+#[tokio::test]
+async fn rbac_bulk_delete_needs_delete_on_every_dashboard() {
+    if ran_in_child("rbac_bulk_delete_needs_delete_on_every_dashboard") {
+        return;
+    }
+    fixture().await;
+    let team = folder("team").await;
+    let (owned, viewed) = (dashboard(&team).await, dashboard(&team).await);
+    grant(&[(Role::Editor, &owned), (Role::Viewer, &viewed)]).await;
+    let bulk = |ids: Vec<&String>| {
+        let body = json!({ "ids": ids });
+        async move {
+            call("DELETE", &format!("/{ORG}/dashboards/bulk"), Some(body))
+                .await
+                .0
+        }
+    };
+
+    assert_eq!(bulk(vec![&owned, &viewed]).await, StatusCode::FORBIDDEN);
+    let exists = |id| db::dashboards::dashboard_in_org(ORG, id);
+    assert!(exists(&owned).await, "a refused batch deletes nothing");
+    assert_eq!(bulk(vec![&owned]).await, StatusCode::OK);
+    assert!(!exists(&owned).await);
+    assert!(exists(&viewed).await);
 }

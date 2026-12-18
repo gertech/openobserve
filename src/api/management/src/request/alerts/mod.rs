@@ -3202,6 +3202,9 @@ pub async fn delete_alert_bulk(
             return MetaHttpResponse::bad_request(format!("invalid alert id {id}"));
         };
     }
+    if let Some(denied) = crate::rbac::delete_alerts(&org_id, &req.ids).await {
+        return denied;
+    }
 
     #[cfg(feature = "enterprise")]
     {
@@ -4587,6 +4590,9 @@ pub async fn enable_alert_bulk(
 ) -> Response {
     let should_enable = query.value;
     let _folder_id = query.folder;
+    if let Some(denied) = crate::rbac::write_alerts(&org_id, &req.ids).await {
+        return denied;
+    }
 
     #[cfg(feature = "enterprise")]
     {

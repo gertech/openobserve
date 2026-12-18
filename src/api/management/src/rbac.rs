@@ -147,6 +147,22 @@ pub(crate) async fn bind_v1_report(
         .map_err(MetaHttpResponse::forbidden)
 }
 
+pub(crate) async fn delete_alerts(org_id: &str, ids: &[String]) -> Option<Response> {
+    authorize_batch(org_id, Action::Delete, ResourceKind::Alert, ids).await
+}
+
+pub(crate) async fn write_alerts(org_id: &str, ids: &[svix_ksuid::Ksuid]) -> Option<Response> {
+    authorize_batch(org_id, Action::Write, ResourceKind::Alert, ids).await
+}
+
+pub(crate) async fn delete_dashboards(org_id: &str, ids: &[String]) -> Option<Response> {
+    authorize_batch(org_id, Action::Delete, ResourceKind::Dashboard, ids).await
+}
+
+pub(crate) async fn delete_reports(org_id: &str, ids: &[String]) -> Option<Response> {
+    authorize_batch(org_id, Action::Delete, ResourceKind::Report, ids).await
+}
+
 /// The `(alert_id, name, folder_id)` parents the user may read.
 pub(crate) async fn readable_parents(
     user_id: &str,
@@ -267,6 +283,26 @@ async fn folder_move(
         .map(|_| MetaHttpResponse::forbidden(DENIED_MESSAGE))
 }
 
+/// A batch needs what each object's own route needs; one denial changes nothing.
+async fn authorize_batch(
+    org_id: &str,
+    action: Action,
+    kind: ResourceKind,
+    ids: &[impl ToString],
+) -> Option<Response> {
+    if ids.is_empty() {
+        return None;
+    }
+    let resources: Vec<_> = ids
+        .iter()
+        .map(|id| Resource::new(kind, &id.to_string()))
+        .collect();
+    infra::rbac::caller::authorize_all(org_id, &[action], &resources)
+        .await
+        .err()
+        .map(|_| MetaHttpResponse::forbidden(DENIED_MESSAGE))
+}
+
 /// The handlers answer this variant with a 403 carrying its message unchanged.
 fn denied_folder() -> FolderError {
     FolderError::PermittedFoldersValidator(DENIED_MESSAGE.to_owned())
@@ -285,6 +321,11 @@ mod templates_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handler_body(source: &'static str, signature: &str) -> &'static str {
+        let rest = &source[source.find(signature).expect(signature)..];
+        &rest[..rest.find("\n}\n").expect("handler end")]
+    }
 
     #[test]
     fn restrict_leaves_more_ids_than_one_statement_binds_to_the_caller() {
@@ -341,27 +382,22 @@ mod tests {
     /// Saves outside these hooks would keep the wrong identity or none, and stop running.
     #[test]
     fn clone_detection_and_v1_report_saves_bind_the_caller() {
-        let body = |source: &'static str, signature: &str| {
-            let start = source.find(signature).expect(signature);
-            let rest = &source[start..];
-            rest[..rest.find("\n}\n").expect("handler end")].to_owned()
-        };
         let alerts = include_str!("request/alerts/mod.rs");
-        let clone = body(alerts, "pub async fn clone_alert(");
+        let clone = handler_body(alerts, "pub async fn clone_alert(");
         let bound = clone
             .find("crate::rbac::bind_alert(")
             .expect("clone binds the caller");
         assert!(bound < clone.find("alert::create(").expect("clone saves"));
         assert!(clone.contains("allows_type(Some(&AlertTypeFilter::Composite))"));
         let detections = include_str!("request/security/detections.rs");
-        let detection = body(detections, "pub async fn update_detection(");
+        let detection = handler_body(detections, "pub async fn update_detection(");
         let bound = detection
             .find("crate::rbac::bind_alert(")
             .expect("a detection edit binds the editor");
         assert!(bound < detection.find("alert::update(").expect("detection saves"));
         let reports = include_str!("request/dashboards/reports.rs");
         for signature in ["pub async fn create_report(", "pub async fn update_report("] {
-            let handler = body(reports, signature);
+            let handler = handler_body(reports, signature);
             let bound = handler
                 .find("crate::rbac::bind_v1_report(")
                 .expect(signature);
@@ -369,6 +405,44 @@ mod tests {
                 bound < handler.find("reports::save(").expect(signature),
                 "{signature}"
             );
+        }
+    }
+
+    /// A sync that drops one of these hooks would let a batch reach objects its caller cannot.
+    #[test]
+    fn bulk_handlers_authorize_every_id_before_writing() {
+        let alerts = include_str!("request/alerts/mod.rs");
+        let dashboards = include_str!("request/dashboards/mod.rs");
+        let reports = include_str!("request/dashboards/reports.rs");
+        for (source, signature, hook, write) in [
+            (
+                alerts,
+                "pub async fn delete_alert_bulk(",
+                "crate::rbac::delete_alerts(",
+                "alert::delete_by_id_user(",
+            ),
+            (
+                alerts,
+                "pub async fn enable_alert_bulk(",
+                "crate::rbac::write_alerts(",
+                "alert::enable_by_id(",
+            ),
+            (
+                dashboards,
+                "pub async fn delete_dashboard_bulk(",
+                "crate::rbac::delete_dashboards(",
+                "dashboards::delete_dashboard(",
+            ),
+            (
+                reports,
+                "pub async fn delete_report_bulk_v2(",
+                "crate::rbac::delete_reports(",
+                "reports::delete_by_id(",
+            ),
+        ] {
+            let handler = handler_body(source, signature);
+            let checked = handler.find(hook).expect(signature);
+            assert!(checked < handler.find(write).expect(write), "{signature}");
         }
     }
 }

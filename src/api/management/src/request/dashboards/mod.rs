@@ -354,6 +354,9 @@ pub async fn delete_dashboard_bulk(
     if !dashboards_db::all_dashboards_in_org(&org_id, &req.ids).await {
         return MetaHttpResponse::not_found("Dashboard not found");
     }
+    if let Some(denied) = crate::rbac::delete_dashboards(&org_id, &req.ids).await {
+        return denied;
+    }
 
     #[cfg(feature = "enterprise")]
     for id in &req.ids {
