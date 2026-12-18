@@ -71,7 +71,7 @@ A user may hold several grants; permissions add up within their resources. Strea
 - **Admin-only features:** functions, KV, enrichment table uploads, sourcemaps, RUM analytics, LLM pricing, MCP, query history, short URLs, alert destination and template helpers, pipeline bulk actions, v1 report routes, and the organization summary, overview and usage pages need Admin on the organization.
 - **Revocation:** an API request reads the policy once and keeps it until it ends, so a revoked grant denies the next request. A request already running, such as a long streaming search, is not cancelled. Scheduled alerts, reports and pipelines read it at every check.
 
-Not supported yet: 446 of 653 active HTTP operations, listed in [endpoints.md](endpoints.md), return 403 while RBAC is on, even for Admins. This includes synthetics, status pages and SLOs, whose checks and computations run without a caller, public dashboards, generic proxying, and protocols such as `_bulk`, HEC and Loki. Node-to-node RPCs are listed in [rpc.md](rpc.md). Check both against what your installation uses before enabling RBAC.
+Not supported yet: 424 of 653 active HTTP operations, listed in [endpoints.md](endpoints.md), return 403 while RBAC is on, even for Admins. This includes synthetics, status pages and SLOs, whose checks and computations run without a caller, public dashboards, generic proxying, and protocols such as `_bulk`, HEC and Loki. Node-to-node RPCs are listed in [rpc.md](rpc.md). Check both against what your installation uses before enabling RBAC.
 
 ## Scheduled work
 
